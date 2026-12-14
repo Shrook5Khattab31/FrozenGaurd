@@ -39,12 +39,21 @@ class ClampAlertCoordinator extends ChangeNotifier {
   final Map<String, ClampBaseline?> _baselines = {};
   final Map<String, DateTime> _lastEval = {};
   final Map<String, DateTime> _lastSync = {};
+  final List<InterventionEntry> _interventions = [];
   OwnerAlertSettings _settings = const OwnerAlertSettings();
   Future<void> _queue = Future<void>.value();
   Timer? _timer;
   bool _disposed = false;
 
   OwnerAlertSettings get settings => _settings;
+
+  List<MonitoredStoreUnit> get units => List.unmodifiable(_units.values);
+
+  List<InterventionEntry> get interventions =>
+      List.unmodifiable(_interventions);
+
+  ClampSample? latestSampleFor(String unitId) =>
+      _samples[unitId]?.isNotEmpty == true ? _samples[unitId]!.last : null;
 
   UnitClampConfig? configFor(String unitId) => _units[unitId]?.config;
 
@@ -59,9 +68,11 @@ class ClampAlertCoordinator extends ChangeNotifier {
         });
 
   int get badgeCount => _detections.values
-      .where((d) =>
-          d.status == DetectionStatus.open &&
-          d.severity != AlertSeverity.info)
+      .where(
+        (d) =>
+            d.status == DetectionStatus.open &&
+            d.severity != AlertSeverity.info,
+      )
       .length;
 
   RuleDetection? get urgentAlert {
@@ -82,6 +93,9 @@ class ClampAlertCoordinator extends ChangeNotifier {
     return _serial(() async {
       final snapshot = await store.loadInitial(uid);
       _settings = snapshot.settings;
+      _interventions
+        ..clear()
+        ..addAll(snapshot.interventions);
       for (final unit in snapshot.units) {
         _units[unit.config.unitId] = unit;
       }
@@ -111,6 +125,40 @@ class ClampAlertCoordinator extends ChangeNotifier {
     }
   }
 
+  Future<void> updateConfig(UnitClampConfig config) => _serial(() async {
+    final unit = _units[config.unitId];
+    if (unit == null) return;
+    final updated = unit.copyWith(config: config);
+    _units[config.unitId] = updated;
+    await store.saveUnit(uid, updated);
+    await _evaluate(config.unitId);
+    _notify();
+  });
+
+  Future<void> updateSettings(OwnerAlertSettings settings) => _serial(() async {
+    _settings = settings;
+    await store.saveSettings(uid, settings);
+    _notify();
+  });
+
+  Future<void> logIntervention(InterventionEntry entry) => _serial(() async {
+    await store.saveIntervention(uid, entry);
+    _interventions.insert(0, entry);
+    if (entry.resetBaseline) {
+      _baselines.remove(entry.unitId);
+      await store.clearBaseline(uid, entry.unitId);
+      final unit = _units[entry.unitId];
+      if (unit != null) {
+        _units[entry.unitId] = unit.copyWith(
+          healthState: UnitHealthState.learning,
+          features: null,
+        );
+        await store.saveUnit(uid, _units[entry.unitId]!);
+      }
+    }
+    _notify();
+  });
+
   Future<void> addPacket(IncomingClampPacket packet) {
     return _serial(() async {
       final unitId = packet.unitId;
@@ -139,11 +187,13 @@ class ClampAlertCoordinator extends ChangeNotifier {
     return _serial(() async {
       final d = _detections[detectionId];
       if (d == null) return;
-      await _commit(AlertPolicyService.dismissForSevenDays(
-        d,
-        reason: reason,
-        now: _clock(),
-      ));
+      await _commit(
+        AlertPolicyService.dismissForSevenDays(
+          d,
+          reason: reason,
+          now: _clock(),
+        ),
+      );
       await _cancel(detectionId);
     });
   }
@@ -182,8 +232,9 @@ class ClampAlertCoordinator extends ChangeNotifier {
   }
 
   Future<List<ClampSample>> _samplesFor(String unitId) async {
-    return _samples[unitId] ??=
-        List<ClampSample>.of(await store.loadBufferedSamples(uid, unitId));
+    return _samples[unitId] ??= List<ClampSample>.of(
+      await store.loadBufferedSamples(uid, unitId),
+    );
   }
 
   Future<void> _evaluate(String unitId) async {
@@ -225,8 +276,9 @@ class ClampAlertCoordinator extends ChangeNotifier {
     final result = FaultDetectionEngine.evaluate(
       config: unit.config,
       features: features,
-      existingDetections:
-          _detections.values.where((d) => d.unitId == unitId).toList(),
+      existingDetections: _detections.values
+          .where((d) => d.unitId == unitId)
+          .toList(),
       now: now,
     );
     final updatedUnit = unit.copyWith(
@@ -242,8 +294,11 @@ class ClampAlertCoordinator extends ChangeNotifier {
     }
 
     for (final found in result.detections) {
-      final current =
-          AlertPolicyService.applyDeliveredFollowUps(found, _settings, now);
+      final current = AlertPolicyService.applyDeliveredFollowUps(
+        found,
+        _settings,
+        now,
+      );
       final decision = AlertPolicyService.evaluateNotification(
         detection: current,
         settings: _settings,
@@ -255,6 +310,10 @@ class ClampAlertCoordinator extends ChangeNotifier {
       await _commit(next);
       if (send) await _push(next, unit.config, now);
     }
+
+    _units[unitId] = _units[unitId]!.copyWith(
+      detections: _detections.values.where((d) => d.unitId == unitId).toList(),
+    );
 
     // Conditions no longer measured must not keep alerting from the schedule.
     final firing = result.detections.map((d) => d.detectionId).toSet();
@@ -308,7 +367,8 @@ class ClampAlertCoordinator extends ChangeNotifier {
     final times = AlertPolicyService.followUpTimes(d, _settings);
     for (var i = 0; i < times.length; i++) {
       if (!times[i].isAfter(now)) continue;
-      final escalates = times[i].millisecondsSinceEpoch - d.detectedAtMs >=
+      final escalates =
+          times[i].millisecondsSinceEpoch - d.detectedAtMs >=
           AlertPolicyService.escalationAfter(d.severity).inMilliseconds;
       await notifier.schedule(
         id: _notificationId(d.detectionId, i + 1),

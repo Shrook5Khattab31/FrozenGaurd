@@ -170,6 +170,9 @@ class FcmPushRegistrationService implements PushRegistrationGateway {
         sound: true,
         criticalAlert: true,
       );
+      // The replacement register()/onRegistered API returns an installation ID,
+      // while this gateway must persist the actual FCM delivery token.
+      // ignore: deprecated_member_use
       return await messaging.getToken();
     } catch (e) {
       debugPrint('FCM token registration skipped: $e');

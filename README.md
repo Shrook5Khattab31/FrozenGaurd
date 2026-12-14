@@ -14,3 +14,25 @@ A Material 3 Flutter mobile application helping cold-storage warehouse owners an
 - **Early-Alert Notification System:** Pinned Early Alert Banner, dismissible In-App Top Alert Popup with `"View"` action, OS local notifications (`flutter_local_notifications`), False-Alarm Suppression for open doors, and Bell Notification Center (`Early Alerts & History`).
 - **2-Part Loss-Prevention Guidance:** Clear **Step 1 — Protect Stock** and **Step 2 — Fix Machine** steps + **"Mark Maintenance Done"** with Before vs. After saved stock & monthly EGP confirmation.
 - **English / Egyptian-Friendly Arabic Toggle:** Instant `EN` / `عربي` switch across Auth, Home, Notification Center, and Fridge Details screens.
+
+## Clamp monitoring rules (R1–R9)
+
+Thresholds below are the defaults in `UnitClampConfig`; editable values are persisted per unit. R1–R6 require a learned baseline spanning at least 3 days. Vendor references are model-specific: BITZER operating instructions state 6–8 starts per hour and 5 minutes desired minimum operating time for the covered compressor family ([BITZER operating instructions](https://www.bitzer.de/shared_media/documentation/sb-510-3.pdf)); Copeland's 12 cycles/hour and 10-second recommendation is for reciprocating compressors in its system design guidance ([Copeland guide](https://webapps.copeland.com/online-product-information/Publication/LaunchPDF?Index=AEB&PDF=1362)). Confirm the correct model-specific manual before using either preset. The -18 °C storage reference comes from Codex/FAO guidance for quick-frozen foods ([FAO/WHO Codex](https://www.fao.org/fao-who-codexalimentarius/sh-proxy/en/?lnk=1&url=https%253A%252F%252Fworkspace.fao.org%252Fsites%252Fcodex%252FMeetings%252FCX-805-01%252Fal31_25e.pdf)). All other numerical limits are **indicative and unvalidated**; they are configuration only and need field validation before operational use.
+
+| Rule | Implemented trigger threshold | Source / status |
+| --- | --- | --- |
+| R1 | Steady power at least 3% below baseline and duty or run time at least 10% above baseline | Indicative, unvalidated config; matched-ambient power comparison |
+| R2 | Power at least 5% up and duty at least 10% up; room temperature stable when that sensor is enabled | Indicative, unvalidated config |
+| R3 | Recent power step at least 8% or whole-feed fan step at least 91 W, with duty rise at least 8% | Indicative, unvalidated config (91 W = 65% of 140 W fan-step default) |
+| R4 | At least 2 missed/truncated defrosts in 24 h plus duty rise at least 10% | Indicative, unvalidated config |
+| R5 | At least 2 monotonic duty-creep days; duty rise at least 10%; power change between -3% and +5% | Indicative, unvalidated config |
+| R6 | Run-time/pull-down degradation at least 12 percentage points above power change, without the R4 pattern | Indicative, unvalidated config |
+| R7 | Zero current during demand for at least 35 min, or at least 3 rapid trips | 35 min is indicative config; -18 °C storage anchor is a sourced reference (FAO frozen-storage guidance). Trip-count threshold is indicative config. |
+| R8 | BITZER preset: 8 starts/h warning, 15/h urgent ceiling, 3 min minimum run, 10 s minimum off. Copeland preset: 12 starts/h, 16/h urgent ceiling, 2 min minimum run, 10 s minimum off. | BITZER source gives 6–8 starts/h and 5 min desired minimum run for its covered family; Copeland source supports 12 cycles/h and 10 s minimum off for reciprocating compressors. App preset numbers 15/16 urgent ceilings and Copeland 2 min run are not vendor-sourced. |
+| R9 | Sensor contradiction at least 15 min, flatline detection, or PF outside `(0.05, 1.0]` | Indicative, unvalidated config; informational only |
+
+### Commit 6 UI and verification
+
+Clamp onboarding, per-unit health dashboard cards, unit trend/detail view, alert detail, intervention log, and editable threshold settings are connected to the offline-first clamp coordinator. The dashboard exposes loading, empty, offline, stale, and retryable sync error presentations; shared clamp screens expose the same states. English and Arabic strings are centralized in `ClampStrings`, RTL is applied per screen, and interactive controls use 48 dp or larger targets where newly added. Accessibility semantics announce dashboard health and onboarding live status.
+
+**Not implemented:** R1–R9 have deterministic evaluator logic; they are not claims of validated diagnosis. R1–R6 are baseline-gated. No equipment-specific limits are inferred where the configured sensors or compressor data are missing.

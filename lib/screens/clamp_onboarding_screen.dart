@@ -203,23 +203,27 @@ class _ClampOnboardingScreenState extends State<ClampOnboardingScreen> {
                               ),
                             ),
                             const SizedBox(height: 8),
-                            RadioListTile<MeteredLoadScope>(
-                              contentPadding: EdgeInsets.zero,
-                              value: MeteredLoadScope.wholeFeed,
+                            RadioGroup<MeteredLoadScope>(
                               groupValue: _loads,
-                              title: Text(s.wholeFeedOption),
-                              onChanged: (val) {
-                                if (val != null) setState(() => _loads = val);
+                              onChanged: (value) {
+                                if (value != null) {
+                                  setState(() => _loads = value);
+                                }
                               },
-                            ),
-                            RadioListTile<MeteredLoadScope>(
-                              contentPadding: EdgeInsets.zero,
-                              value: MeteredLoadScope.compressorOnly,
-                              groupValue: _loads,
-                              title: Text(s.compressorOnlyOption),
-                              onChanged: (val) {
-                                if (val != null) setState(() => _loads = val);
-                              },
+                              child: Column(
+                                children: [
+                                  RadioListTile<MeteredLoadScope>(
+                                    contentPadding: EdgeInsets.zero,
+                                    value: MeteredLoadScope.wholeFeed,
+                                    title: Text(s.wholeFeedOption),
+                                  ),
+                                  RadioListTile<MeteredLoadScope>(
+                                    contentPadding: EdgeInsets.zero,
+                                    value: MeteredLoadScope.compressorOnly,
+                                    title: Text(s.compressorOnlyOption),
+                                  ),
+                                ],
+                              ),
                             ),
                             const Divider(height: 20),
                             Text(
@@ -237,7 +241,7 @@ class _ClampOnboardingScreenState extends State<ClampOnboardingScreen> {
                                 SizedBox(
                                   height: 48,
                                   child: ChoiceChip(
-                                    label: const Text('BITZER (6–10/h, 2–5m)'),
+                                    label: Text(s.bitzerPresetLabel),
                                     selected:
                                         _vendor == MotorVendorPreset.bitzer,
                                     onSelected: (_) => setState(
@@ -248,7 +252,7 @@ class _ClampOnboardingScreenState extends State<ClampOnboardingScreen> {
                                 SizedBox(
                                   height: 48,
                                   child: ChoiceChip(
-                                    label: const Text('Copeland (12/h, 10s)'),
+                                    label: Text(s.copelandPresetLabel),
                                     selected:
                                         _vendor == MotorVendorPreset.copeland,
                                     onSelected: (_) => setState(

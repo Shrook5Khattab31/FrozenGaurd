@@ -13,6 +13,11 @@ import '../services/local_notification_service.dart';
 import '../services/mqtt_service.dart';
 import '../theme/frozenguard_theme.dart';
 import 'clamp_alert_detail_screen.dart';
+import 'clamp_onboarding_screen.dart';
+import 'clamp_settings_screen.dart';
+import 'clamp_state_widgets.dart';
+import 'clamp_unit_detail_screen.dart';
+import 'intervention_log_screen.dart';
 import 'unit_details_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -57,6 +62,8 @@ class _HomeScreenState extends State<HomeScreen> {
   int _nextNotificationId = 100;
 
   bool _isLiveMqtt = false; // Default on startup: Offline Demo Mode
+  bool _cloudSyncLoading = true;
+  bool _cloudSyncFailed = false;
   MqttStatus _mqttStatus = MqttStatus.disconnected;
   DemoPreset _activePreset = DemoPreset.coilIcing;
   bool _disposed = false;
@@ -116,6 +123,12 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       await _db.upsertUserProfile(widget.user, langCode: widget.lang.name);
       final initialFromCloud = await _db.ensureAndLoadFridges(uid);
+      if (mounted && !_disposed) {
+        setState(() {
+          _cloudSyncLoading = false;
+          _cloudSyncFailed = false;
+        });
+      }
       if (!_disposed && mounted && initialFromCloud.isNotEmpty) {
         _updateFridges(_mergeReceipts(initialFromCloud));
       }
@@ -133,6 +146,12 @@ class _HomeScreenState extends State<HomeScreen> {
       });
     } catch (e) {
       debugPrint('Firestore sync warning: $e');
+      if (mounted && !_disposed) {
+        setState(() {
+          _cloudSyncLoading = false;
+          _cloudSyncFailed = true;
+        });
+      }
     }
   }
 
@@ -437,8 +456,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final color = urgent
         ? FrozenGuardTheme.red
         : d.severity == AlertSeverity.warning
-            ? FrozenGuardTheme.amber
-            : FrozenGuardTheme.brand;
+        ? FrozenGuardTheme.amber
+        : FrozenGuardTheme.brand;
     return Material(
       color: color.withValues(alpha: 0.10),
       child: ListTile(
@@ -484,6 +503,70 @@ class _HomeScreenState extends State<HomeScreen> {
           unitId: unitId,
           lang: widget.lang,
           onMarkMaintenanceDone: () => _markMaintenanceDone(unitId),
+        ),
+      ),
+    );
+  }
+
+  void _openClampOnboarding() {
+    final clamp = _clamp;
+    if (clamp == null || clamp.units.isEmpty) return;
+    final unit = clamp.units.first;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ClampOnboardingScreen(
+          initialConfig: unit.config,
+          lang: widget.lang,
+          onToggleLanguage: widget.onToggleLanguage,
+          latestLiveSample: clamp.latestSampleFor(unit.config.unitId),
+          onSendTestPulse: () => unawaited(clamp.setLive(true)),
+          isOffline: !_isLiveMqtt,
+          onComplete: (config) => unawaited(clamp.updateConfig(config)),
+        ),
+      ),
+    );
+  }
+
+  void _openClampSettings() {
+    final clamp = _clamp;
+    if (clamp == null || clamp.units.isEmpty) return;
+    final unit = clamp.units.first;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ClampSettingsScreen(
+          config: unit.config,
+          lang: widget.lang,
+          isOffline: !_isLiveMqtt,
+          onSave: (config) => unawaited(clamp.updateConfig(config)),
+        ),
+      ),
+    );
+  }
+
+  void _openInterventionLog() {
+    final clamp = _clamp;
+    if (clamp == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => InterventionLogScreen(
+          entries: clamp.interventions,
+          units: clamp.units.map((unit) => unit.config).toList(),
+          lang: widget.lang,
+          isOffline: !_isLiveMqtt,
+          onAdd: (entry) => unawaited(clamp.logIntervention(entry)),
+        ),
+      ),
+    );
+  }
+
+  void _openClampUnit(MonitoredStoreUnit unit) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ClampUnitDetailScreen(
+          unit: unit,
+          lang: widget.lang,
+          isOffline: !_isLiveMqtt,
+          onOpenAlert: _openClampAlert,
         ),
       ),
     );
@@ -572,9 +655,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       Navigator.of(sheetCtx).pop();
                       // No scheduled alert may outlive the session.
                       await _clamp?.cancelAllNotifications().timeout(
-                            const Duration(seconds: 3),
-                            onTimeout: () {},
-                          );
+                        const Duration(seconds: 3),
+                        onTimeout: () {},
+                      );
                       await widget.auth.signOut();
                     },
                     style: OutlinedButton.styleFrom(
@@ -847,6 +930,29 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           actions: [
+            if (_clamp != null)
+              PopupMenuButton<String>(
+                tooltip: ClampStrings(widget.lang).clampTools,
+                onSelected: (value) {
+                  if (value == 'onboarding') _openClampOnboarding();
+                  if (value == 'settings') _openClampSettings();
+                  if (value == 'interventions') _openInterventionLog();
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'onboarding',
+                    child: Text(ClampStrings(widget.lang).clampOnboardingMenu),
+                  ),
+                  PopupMenuItem(
+                    value: 'settings',
+                    child: Text(ClampStrings(widget.lang).settingsMenu),
+                  ),
+                  PopupMenuItem(
+                    value: 'interventions',
+                    child: Text(ClampStrings(widget.lang).interventionsMenu),
+                  ),
+                ],
+              ),
             // Language Toggle (EN / AR)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 11),
@@ -942,6 +1048,109 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         body: Column(
           children: [
+            if (_clamp != null)
+              OfflineAndStaleBanners(
+                isOffline: !_isLiveMqtt || _mqttStatus == MqttStatus.offline,
+                isStale: _clamp!.units.any((unit) => unit.isStale),
+                staleThresholdMinutes: _clamp!.units.isEmpty
+                    ? 15
+                    : _clamp!.units.first.config.staleMinutes,
+                strings: ClampStrings(widget.lang),
+              ),
+            if (_cloudSyncLoading)
+              SizedBox(
+                height: 170,
+                child: ScreenBodyStateView(
+                  state: ScreenViewState.loading,
+                  strings: ClampStrings(widget.lang),
+                  child: const SizedBox.shrink(),
+                ),
+              ),
+            if (_cloudSyncFailed)
+              SizedBox(
+                height: 220,
+                child: ScreenBodyStateView(
+                  state: ScreenViewState.error,
+                  strings: ClampStrings(widget.lang),
+                  onRetry: () => unawaited(_initCloudFirestoreSync()),
+                  child: const SizedBox.shrink(),
+                ),
+              ),
+            if (!_cloudSyncLoading &&
+                !_cloudSyncFailed &&
+                _clamp != null &&
+                _clamp!.units.isEmpty)
+              SizedBox(
+                height: 180,
+                child: ScreenBodyStateView(
+                  state: ScreenViewState.empty,
+                  strings: ClampStrings(widget.lang),
+                  emptyOverride: ClampStrings(widget.lang).noClampUnits,
+                  child: const SizedBox.shrink(),
+                ),
+              ),
+            if (_clamp != null && _clamp!.units.isNotEmpty)
+              SizedBox(
+                height: 122,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 12, 4),
+                  children: [
+                    for (final unit in _clamp!.units)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 8),
+                        child: Semantics(
+                          button: true,
+                          label: ClampStrings(
+                            widget.lang,
+                          ).healthStateSemantic(unit),
+                          child: SizedBox(
+                            width: 230,
+                            child: Card(
+                              child: InkWell(
+                                onTap: () => _openClampUnit(unit),
+                                borderRadius: BorderRadius.circular(16),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        ClampStrings(
+                                          widget.lang,
+                                        ).unitName(unit.config),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      HealthStateBadge(
+                                        state: unit.healthState,
+                                        strings: ClampStrings(widget.lang),
+                                      ),
+                                      const Spacer(),
+                                      Text(
+                                        ClampStrings(
+                                          widget.lang,
+                                        ).activeDetectionsCount(
+                                          unit.activeDetections.length,
+                                        ),
+                                        style: const TextStyle(fontSize: 12),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             if (urgentClamp != null) _clampAlertTile(urgentClamp),
             if (_activePopupAlert != null)
               _InAppEarlyAlertOverlay(
@@ -1549,11 +1758,7 @@ class _FridgeVisualCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: colors.border),
                     ),
-                    child: Icon(
-                      fridge.icon,
-                      size: 27,
-                      color: colors.main,
-                    ),
+                    child: Icon(fridge.icon, size: 27, color: colors.main),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -1657,10 +1862,7 @@ class _FridgeVisualCard extends StatelessWidget {
 }
 
 class _SensorOnlineBadge extends StatelessWidget {
-  const _SensorOnlineBadge({
-    required this.online,
-    required this.strings,
-  });
+  const _SensorOnlineBadge({required this.online, required this.strings});
 
   final bool online;
   final AppStrings strings;
@@ -1715,10 +1917,7 @@ class _SensorOnlineBadge extends StatelessWidget {
 }
 
 class _SoftHealthBar extends StatelessWidget {
-  const _SoftHealthBar({
-    required this.score,
-    required this.color,
-  });
+  const _SoftHealthBar({required this.score, required this.color});
 
   final int score;
   final Color color;
@@ -1750,10 +1949,7 @@ class _SoftHealthBar extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),
               gradient: LinearGradient(
-                colors: [
-                  color.withValues(alpha: 0.8),
-                  color,
-                ],
+                colors: [color.withValues(alpha: 0.8), color],
               ),
             ),
           ),

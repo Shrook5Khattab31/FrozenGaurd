@@ -1,4 +1,3 @@
-import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show DateFormat;
 
 import '../fixtures/clamp_fixtures.dart';
@@ -16,6 +15,19 @@ class ClampStrings {
   static final DateFormat _dtFmt = DateFormat('dd MMM HH:mm');
 
   String get appTitle => 'FrozenGuard';
+  String get clampTools => isAr ? 'أدوات المشبك' : 'Clamp tools';
+  String get clampOnboardingMenu => isAr ? 'إعداد المشبك' : 'Clamp onboarding';
+  String get settingsMenu => isAr ? 'الإعدادات' : 'Settings';
+  String get interventionsMenu => isAr ? 'سجل التدخلات' : 'Intervention log';
+  String get unitLabel => isAr ? 'الوحدة' : 'Unit';
+  String get noClampUnits =>
+      isAr ? 'لم تُضف وحدات مشبك بعد.' : 'No clamp units have been added yet.';
+  String activeDetectionsCount(int count) =>
+      isAr ? '$count ملاحظات نشطة' : '$count active detections';
+  String get bitzerPresetLabel =>
+      isAr ? 'BITZER (6–8/ساعة، 5 دقائق)' : 'BITZER (6–8/h, 5 min)';
+  String get copelandPresetLabel =>
+      isAr ? 'Copeland (12/ساعة، 10 ثوانٍ)' : 'Copeland (12/h, 10 s)';
   String get langToggle => isAr ? 'EN' : 'عربي';
 
   // 4 Unit Health States
@@ -54,7 +66,7 @@ class ClampStrings {
     }
   }
 
-  /// Strict Alert Title: "<Room> • <Level>"
+  /// Strict Alert Title: room name followed by severity level.
   String alertTitle(UnitClampConfig unit, AlertSeverity level) =>
       '${unitName(unit)} • ${severityLabel(level)}';
 
@@ -68,10 +80,8 @@ class ClampStrings {
     final similarAir = !hasAmbientSensor
         ? ''
         : (isAr ? ' عند نفس حرارة الجو' : ' at similar outside temperature');
-    String f1(String k, [double def = 0]) =>
-        (n[k] ?? def).toStringAsFixed(1);
-    String f0(String k, [double def = 0]) =>
-        (n[k] ?? def).round().toString();
+    String f1(String k, [double def = 0]) => (n[k] ?? def).toStringAsFixed(1);
+    String f0(String k, [double def = 0]) => (n[k] ?? def).round().toString();
 
     switch (d.ruleId) {
       case RuleId.r1:
@@ -185,7 +195,9 @@ class ClampStrings {
       case ThresholdProvenance.sourcedCopeland:
         return isAr ? 'موثق: Copeland' : 'Sourced: Copeland';
       case ThresholdProvenance.sourcedStorageAnchor:
-        return isAr ? 'موثق: مرجع تخزين -18°C' : 'Sourced: -18 °C Storage Anchor';
+        return isAr
+            ? 'موثق: مرجع تخزين -18°C'
+            : 'Sourced: -18 °C Storage Anchor';
       case ThresholdProvenance.sourcedRefrigerantLimit:
         return isAr ? 'موثق: حد طرد/تحميص' : 'Sourced: Discharge / Superheat';
       case ThresholdProvenance.unvalidatedIndicative:
@@ -196,8 +208,9 @@ class ClampStrings {
   }
 
   // 5 Required Screen States
-  String get stateLoadingTitle =>
-      isAr ? 'جاري قراءة وتحليل بيانات المشبك...' : 'Loading & analysing clamp readings...';
+  String get stateLoadingTitle => isAr
+      ? 'جاري قراءة وتحليل بيانات المشبك...'
+      : 'Loading & analysing clamp readings...';
   String get stateEmptyTitle =>
       isAr ? 'لا توجد قراءات مسجلة بعد' : 'No clamp readings received yet';
   String get stateEmptyBody => isAr
@@ -221,30 +234,34 @@ class ClampStrings {
       : 'Configure one current clamp for early drift detection without unsupported claims.';
   String get receivingDataLive =>
       isAr ? 'نحن نستقبل البيانات الآن ✓' : 'We are receiving data ✓';
-  String get waitingForClampPulse =>
-      isAr ? 'في انتظار أول قراءة من المشبك...' : 'Waiting for live clamp pulse...';
+  String get waitingForClampPulse => isAr
+      ? 'في انتظار أول قراءة من المشبك...'
+      : 'Waiting for live clamp pulse...';
   String get sendTestPulseBtn =>
       isAr ? 'إرسال نبضة اختبار الآن' : 'Simulate clamp pulse';
   String get finishOnboardingBtn =>
       isAr ? 'فتح لوحة المراقبة' : 'Continue to Dashboard';
   String get loadsMeteredLabel =>
       isAr ? 'الأحمال المقاسة بالمشبك' : 'Loads metered on clamp';
-  String get wholeFeedOption =>
-      isAr ? 'خط الوحدة بالكامل (كباس + مراوح + سخان)' : 'Whole feed (compressor + fans + defrost)';
-  String get compressorOnlyOption =>
-      isAr ? 'الكباس فقط' : 'Compressor only';
+  String get wholeFeedOption => isAr
+      ? 'خط الوحدة بالكامل (كباس + مراوح + سخان)'
+      : 'Whole feed (compressor + fans + defrost)';
+  String get compressorOnlyOption => isAr ? 'الكباس فقط' : 'Compressor only';
   String get motorPresetLabel =>
       isAr ? 'مرجع حدود الموتور (موثق)' : 'Motor limit source';
-  String get roomSensorSwitchLabel =>
-      isAr ? 'يوجد حساس حرارة داخل الغرفة (-18°C)' : 'Room temperature sensor installed (-18 °C anchor)';
-  String get pfSwitchLabel =>
-      isAr ? 'المشبك يقيس معامل القدرة (PF)' : 'Clamp reports Power Factor (PF)';
+  String get roomSensorSwitchLabel => isAr
+      ? 'يوجد حساس حرارة داخل الغرفة (-18°C)'
+      : 'Room temperature sensor installed (-18 °C anchor)';
+  String get pfSwitchLabel => isAr
+      ? 'المشبك يقيس معامل القدرة (PF)'
+      : 'Clamp reports Power Factor (PF)';
 
   // Dashboard & Fixture Selector
   String get dashboardUnitsTitle =>
       isAr ? 'حالة غرف التجميد' : 'Cold-Store Units';
-  String get sourceSelectorLabel =>
-      isAr ? 'مصدر القراءات / اختبار القواعد:' : 'Reading source / rule fixtures:';
+  String get sourceSelectorLabel => isAr
+      ? 'مصدر القراءات / اختبار القواعد:'
+      : 'Reading source / rule fixtures:';
   String get liveMqttChip => isAr ? 'MQTT مباشر' : 'Live MQTT';
   String get forceOfflineChip => isAr ? 'اختبار بدون إنترنت' : 'Offline state';
   String get forceEmptyChip => isAr ? 'اختبار فارغ' : 'Empty state';
@@ -280,30 +297,37 @@ class ClampStrings {
   }
 
   // Unit Detail
-  String get steadyPowerVsBandTitle =>
-      isAr ? 'القدرة المستقرة ومعامل القدرة مقابل خط الأساس' : 'Steady Power & PF vs Baseline Band';
-  String get dutyAndStartsTitle =>
-      isAr ? 'اتجاه نسبة التشغيل وعدد مرات البدء/ساعة' : 'Duty Cycle & Starts/Hour Trends';
-  String get defrostStripTitle =>
-      isAr ? 'شريط دورات إذابة الثلج (آخر 24 ساعة)' : 'Defrost Signature Strip (Last 24h)';
-  String get secondaryFeaturesTitle =>
-      isAr ? 'مؤشرات إضافية وجودة البيانات' : 'Secondary Clamp Features & Data Quality';
+  String get steadyPowerVsBandTitle => isAr
+      ? 'القدرة المستقرة ومعامل القدرة مقابل خط الأساس'
+      : 'Steady Power & PF vs Baseline Band';
+  String get dutyAndStartsTitle => isAr
+      ? 'اتجاه نسبة التشغيل وعدد مرات البدء/ساعة'
+      : 'Duty Cycle & Starts/Hour Trends';
+  String get defrostStripTitle => isAr
+      ? 'شريط دورات إذابة الثلج (آخر 24 ساعة)'
+      : 'Defrost Signature Strip (Last 24h)';
+  String get secondaryFeaturesTitle => isAr
+      ? 'مؤشرات إضافية وجودة البيانات'
+      : 'Secondary Clamp Features & Data Quality';
   String get detectionsSectionTitle =>
       isAr ? 'الانحرافات المرصودة' : 'Detections';
-  String get noActiveDetections =>
-      isAr ? 'لا توجد انحرافات مرصودة خارج خط الأساس.' : 'No detections outside baseline.';
+  String get noActiveDetections => isAr
+      ? 'لا توجد انحرافات مرصودة خارج خط الأساس.'
+      : 'No detections outside baseline.';
   String get steadyPowerLabel => isAr ? 'القدرة المستقرة' : 'Steady power';
   String get baselineBandLabel => isAr ? 'نطاق خط الأساس' : 'Baseline band';
-  String get relativePfLabel =>
-      isAr ? 'معامل القدرة النسبي (مقارنة بالأساس فقط)' : 'Power factor (relative to baseline only)';
+  String get relativePfLabel => isAr
+      ? 'معامل القدرة النسبي (مقارنة بالأساس فقط)'
+      : 'Power factor (relative to baseline only)';
   String get duty24hLabel => isAr ? 'نسبة التشغيل (24 س)' : '24h duty fraction';
   String get startsPerHrLabel => isAr ? 'مرات البدء / ساعة' : 'Starts / hour';
   String get meanRunLabel => isAr ? 'متوسط زمن التشغيل' : 'Mean run time';
   String get pullDownLabel => isAr ? 'زمن السحب' : 'Pull-down time';
   String get nightBaselineLabel => isAr ? 'خط أساس الليل' : 'Night baseline';
   String get inrushLabel => isAr ? 'تيار البدء اللحظي' : 'Start-up inrush';
-  String get inrushUnavailable =>
-      isAr ? 'غير متاح بمعدل القياس الحالي' : 'Unavailable at sampling interval';
+  String get inrushUnavailable => isAr
+      ? 'غير متاح بمعدل القياس الحالي'
+      : 'Unavailable at sampling interval';
   String get coverageLabel => isAr ? 'جودة التغطية' : 'Data coverage';
 
   String defrostStatusLabel(String status) {
@@ -319,11 +343,15 @@ class ClampStrings {
 
   // Alert Detail
   String get alertDetailTitle => isAr ? 'تفاصيل التنبيه' : 'Alert Detail';
-  String get whatChangedHeader => isAr ? 'ماذا تغير في الإشارة؟' : 'What Changed';
-  String get evidenceHeader => isAr ? 'الأرقام المقاسة والدليل' : 'Measured Evidence';
-  String get recommendedStepHeader => isAr ? 'الإجراء الموصى به' : 'Recommended Action';
-  String get acknowledgeBtn =>
-      isAr ? 'تأكيد الاستلام (يبقي الملاحظة مفتوحة)' : 'Acknowledge (Keep Open)';
+  String get whatChangedHeader =>
+      isAr ? 'ماذا تغير في الإشارة؟' : 'What Changed';
+  String get evidenceHeader =>
+      isAr ? 'الأرقام المقاسة والدليل' : 'Measured Evidence';
+  String get recommendedStepHeader =>
+      isAr ? 'الإجراء الموصى به' : 'Recommended Action';
+  String get acknowledgeBtn => isAr
+      ? 'تأكيد الاستلام (يبقي الملاحظة مفتوحة)'
+      : 'Acknowledge (Keep Open)';
   String get acknowledgedChip => isAr ? 'تم تأكيد الاستلام' : 'Acknowledged';
   String get dismissMute7dBtn =>
       isAr ? 'تجاهل وكتم القاعدة 7 أيام' : 'Dismiss & Mute Rule 7 Days';
@@ -346,27 +374,32 @@ class ClampStrings {
       : 'Escalated to secondary contact after unacknowledged window.';
 
   // Intervention Log
-  String get interventionsTitle => isAr ? 'سجل التدخلات والصيانة' : 'Intervention Log';
+  String get interventionsTitle =>
+      isAr ? 'سجل التدخلات والصيانة' : 'Intervention Log';
   String get addInterventionBtn => isAr ? 'تسجيل تدخل فني' : 'Log Intervention';
-  String get emptyInterventions =>
-      isAr ? 'لا توجد تدخلات فنية مسجلة بعد.' : 'No technician interventions logged yet.';
+  String get emptyInterventions => isAr
+      ? 'لا توجد تدخلات فنية مسجلة بعد.'
+      : 'No technician interventions logged yet.';
   String get actionSummaryField =>
       isAr ? 'ملخص الإجراء المنفذ' : 'Work performed summary';
   String get notesField => isAr ? 'ملاحظات إضافية' : 'Technician notes';
-  String get resetBaselineSwitch =>
-      isAr ? 'إعادة تعلم خط الأساس بعد الإصلاح' : 'Reset baseline learning after repair';
+  String get resetBaselineSwitch => isAr
+      ? 'إعادة تعلم خط الأساس بعد الإصلاح'
+      : 'Reset baseline learning after repair';
   String get saveBtn => isAr ? 'حفظ' : 'Save';
 
   // Settings
-  String get settingsTitle => isAr ? 'الإعدادات والحدود' : 'Settings & Thresholds';
-  String get sourcedLimitsHeader =>
-      isAr ? 'حدود موثقة المصدر (قابلة للتعديل)' : 'Sourced Limits (Editable, Cited)';
+  String get settingsTitle =>
+      isAr ? 'الإعدادات والحدود' : 'Settings & Thresholds';
+  String get sourcedLimitsHeader => isAr
+      ? 'حدود موثقة المصدر (قابلة للتعديل)'
+      : 'Sourced Limits (Editable, Cited)';
   String get bitzerCitation => isAr
-      ? 'مرجع BITZER: 6–10 بدء/ساعة DOL (أقصى حد 6–20)، أقل تشغيل 2–5 دقائق.'
-      : 'Source — BITZER: 6–10 DOL starts/hr (abs max 6–20), minimum run 2–5 min.';
+      ? 'مرجع BITZER للعائلة المذكورة في دليل التشغيل: 6–8 مرات بدء/ساعة، و5 دقائق كزمن تشغيل أدنى مرغوب. تحقق من طراز الضاغط.'
+      : 'Source — BITZER operating instructions for the covered family: 6–8 starts/hour, 5 min desired minimum run. Verify the compressor model.';
   String get copelandCitation => isAr
-      ? 'مرجع Copeland: 12 بدء/ساعة، أقل توقف 10 ثوانٍ.'
-      : 'Source — Copeland: 12 starts/hr, 10 s minimum off time.';
+      ? 'مرجع Copeland للضواغط الترددية: حتى 12 دورة/ساعة وأقل توقف موصى به 10 ثوانٍ. تحقق من طراز الضاغط.'
+      : 'Source — Copeland reciprocating compressor guidance: up to 12 cycles/hour and 10 s recommended minimum off. Verify the compressor model.';
   String get storageAnchorCitation => isAr
       ? 'مرجع التخزين المجمد: -18°C (سماحية 3°C تخص النقل والتجزئة وليس المخازن).'
       : 'Storage anchor: -18 °C (3 °C tolerance applies to transport/retail, not storage).';
@@ -376,16 +409,25 @@ class ClampStrings {
   String get chargeSweepNote => isAr
       ? 'ملاحظة إرشادية: شحنة 80% أعطت سعة أقل 13.6% وقدرة أقل 3.1% وكفاءة أقل 11%.'
       : 'Indicative reference: 80% charge sweep showed -13.6% capacity, -3.1% power, -11% EER.';
-  String get dutyDriftFieldLabel =>
-      isAr ? 'انحراف نسبة التشغيل (%) [غير مُتحقق]' : 'Duty drift threshold (%) [Unvalidated]';
-  String get powerUpFieldLabel =>
-      isAr ? 'ارتفاع القدرة المستقرة (%) [غير مُتحقق]' : 'Steady power rise (%) [Unvalidated]';
-  String get powerDownFieldLabel =>
-      isAr ? 'انخفاض القدرة المستقرة (%) [غير مُتحقق]' : 'Steady power drop (%) [Unvalidated]';
+  String get dutyDriftFieldLabel => isAr
+      ? 'انحراف نسبة التشغيل (%) [غير مُتحقق]'
+      : 'Duty drift threshold (%) [Unvalidated]';
+  String get powerUpFieldLabel => isAr
+      ? 'ارتفاع القدرة المستقرة (%) [غير مُتحقق]'
+      : 'Steady power rise (%) [Unvalidated]';
+  String get powerDownFieldLabel => isAr
+      ? 'انخفاض القدرة المستقرة (%) [غير مُتحقق]'
+      : 'Steady power drop (%) [Unvalidated]';
   String get maxStartsFieldLabel =>
       isAr ? 'أقصى مرات بدء / ساعة' : 'Max starts / hour';
   String get minRunFieldLabel =>
       isAr ? 'أقل زمن تشغيل (دقيقة)' : 'Minimum run time (min)';
+  String get minOffFieldLabel =>
+      isAr ? 'أقل زمن توقف (ثانية)' : 'Minimum off time (sec)';
+  String get absMaxStartsFieldLabel =>
+      isAr ? 'حد بدء عاجل / ساعة' : 'Urgent starts ceiling / hour';
+  String get storageAnchorFieldLabel =>
+      isAr ? 'مرجع التخزين (°C)' : 'Storage reference (°C)';
   String get quietHoursHeader =>
       isAr ? 'ساعات الهدوء وجهات التصعيد' : 'Quiet Hours & Escalation Contacts';
   String get quietHoursNote => isAr
@@ -393,12 +435,15 @@ class ClampStrings {
       : 'Quiet hours (22:00–06:00) hold warnings; urgent alerts always bypass.';
   String get primaryContactLabel =>
       isAr ? 'جهة الاتصال الأساسية' : 'Primary contact (phone / email)';
-  String get secondaryContactLabel =>
-      isAr ? 'جهة الاتصال الاحتياطية (للتصعيد)' : 'Secondary escalation contact';
-  String get rerunOnboardingBtn =>
-      isAr ? 'إعادة فحص استقبال بيانات المشبك' : 'Re-run live clamp onboarding check';
-  String get settingsSavedSnack =>
-      isAr ? 'تم حفظ الإعدادات وتحديث التقييم' : 'Settings saved and detections re-evaluated';
+  String get secondaryContactLabel => isAr
+      ? 'جهة الاتصال الاحتياطية (للتصعيد)'
+      : 'Secondary escalation contact';
+  String get rerunOnboardingBtn => isAr
+      ? 'إعادة فحص استقبال بيانات المشبك'
+      : 'Re-run live clamp onboarding check';
+  String get settingsSavedSnack => isAr
+      ? 'تم حفظ الإعدادات وتحديث التقييم'
+      : 'Settings saved and detections re-evaluated';
 
   String formatTimestamp(int ms) =>
       _dtFmt.format(DateTime.fromMillisecondsSinceEpoch(ms));
