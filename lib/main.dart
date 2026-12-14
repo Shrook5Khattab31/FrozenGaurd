@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
@@ -12,14 +14,13 @@ import 'services/clamp_reading_source.dart';
 import 'services/clamp_storage_service.dart';
 import 'services/firestore_repository.dart';
 import 'services/local_notification_service.dart';
+import 'services/ml_alert_repository.dart';
 import 'services/mqtt_service.dart';
 import 'theme/frozenguard_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   runApp(
     FrozenGuardApp(
       clampAlertsFactory: (uid) => ClampAlertCoordinator(
@@ -42,6 +43,7 @@ class FrozenGuardApp extends StatefulWidget {
     this.mqttClient,
     this.localNotifier,
     this.clampAlertsFactory,
+    this.mlAlertRepository,
   });
 
   final AuthGateway? auth;
@@ -49,6 +51,7 @@ class FrozenGuardApp extends StatefulWidget {
   final FrozenGuardMqttClient? mqttClient;
   final LocalAlertNotifier? localNotifier;
   final ClampAlertCoordinator Function(String uid)? clampAlertsFactory;
+  final MlAlertRepository? mlAlertRepository;
 
   @override
   State<FrozenGuardApp> createState() => _FrozenGuardAppState();
@@ -57,17 +60,27 @@ class FrozenGuardApp extends StatefulWidget {
 class _FrozenGuardAppState extends State<FrozenGuardApp> {
   AppLang _lang = AppLang.en;
   late final AuthGateway _auth;
+  late final MlAlertRepository _mlAlerts;
 
   @override
   void initState() {
     super.initState();
     _auth = widget.auth ?? FirebaseAuthService();
+    // One-line backend swap: replace this default with RemoteMlAlertRepository(...).
+    _mlAlerts = widget.mlAlertRepository ?? MockMlAlertRepository();
   }
 
   void _toggleLanguage() {
     setState(() {
       _lang = _lang == AppLang.en ? AppLang.ar : AppLang.en;
     });
+  }
+
+  @override
+  void dispose() {
+    final repository = _mlAlerts;
+    if (repository is MockMlAlertRepository) unawaited(repository.dispose());
+    super.dispose();
   }
 
   @override
@@ -99,6 +112,7 @@ class _FrozenGuardAppState extends State<FrozenGuardApp> {
             mqttClient: widget.mqttClient,
             localNotifier: widget.localNotifier,
             clampAlertsFactory: widget.clampAlertsFactory,
+            mlAlertRepository: _mlAlerts,
           );
         },
       ),

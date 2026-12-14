@@ -6,11 +6,13 @@ import '../l10n/app_strings.dart';
 import '../l10n/clamp_strings.dart';
 import '../models/clamp_models.dart';
 import '../models/cold_room.dart';
+import '../models/ml_alert.dart';
 import '../services/auth_service.dart';
 import '../services/clamp_alert_coordinator.dart';
 import '../services/firestore_repository.dart';
 import '../services/local_notification_service.dart';
 import '../services/mqtt_service.dart';
+import '../services/ml_alert_repository.dart';
 import '../theme/frozenguard_theme.dart';
 import 'clamp_alert_detail_screen.dart';
 import 'clamp_onboarding_screen.dart';
@@ -31,6 +33,7 @@ class HomeScreen extends StatefulWidget {
     this.mqttClient,
     this.localNotifier,
     this.clampAlertsFactory,
+    this.mlAlertRepository,
   });
 
   final AppAuthUser user;
@@ -41,6 +44,7 @@ class HomeScreen extends StatefulWidget {
   final FrozenGuardMqttClient? mqttClient;
   final LocalAlertNotifier? localNotifier;
   final ClampAlertCoordinator Function(String uid)? clampAlertsFactory;
+  final MlAlertRepository? mlAlertRepository;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -54,6 +58,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   StreamSubscription<List<FridgeUnit>>? _fridgesSub;
   StreamSubscription<List<EarlyAlertItem>>? _alertsSub;
+  StreamSubscription<List<MlAlert>>? _mlAlertsSub;
+  late final MlAlertRepository _mlAlerts;
   ClampAlertCoordinator? _clamp;
 
   final Map<String, MaintenanceResetReceipt> _receiptByUnit = {};
@@ -79,6 +85,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _mqtt = widget.mqttClient ?? HiveMqService();
     _notifier = widget.localNotifier ?? SystemLocalNotificationService();
     _db = widget.database ?? FirestoreDatabaseService();
+    _mlAlerts = widget.mlAlertRepository ?? MockMlAlertRepository();
     _notifier.init();
     _clamp = widget.clampAlertsFactory?.call(widget.user.uid);
     _clamp
@@ -116,6 +123,42 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     _initCloudFirestoreSync();
+    _initMlAlertRepository();
+  }
+
+  Future<void> _initMlAlertRepository() async {
+    try {
+      final units = await _mlAlerts.fetchUnits();
+      if (mounted && !_disposed) _applyMlAlerts(units);
+      _mlAlertsSub = _mlAlerts.watchAlerts().listen(
+        _applyMlAlerts,
+        onError: (Object error) =>
+            debugPrint('ML alert stream warning: $error'),
+      );
+    } catch (error) {
+      debugPrint('ML repository offline fallback: $error');
+    }
+  }
+
+  void _applyMlAlerts(List<MlAlert> alerts) {
+    if (!mounted || _disposed) return;
+    final updated = List<FridgeUnit>.from(_fridges);
+    var changed = false;
+    for (final alert in alerts) {
+      final suffix = alert.machineId?.split('_').last;
+      final legacyUnitId = suffix == null ? null : 'fridge_$suffix';
+      final index = updated.indexWhere(
+        (unit) =>
+            unit.prediction.deviceId == alert.machineId ||
+            unit.unitId == legacyUnitId,
+      );
+      if (index < 0) continue;
+      updated[index] = updated[index].copyWith(
+        prediction: updated[index].prediction.withMlAlert(alert),
+      );
+      changed = true;
+    }
+    if (changed) _updateFridges(updated);
   }
 
   Future<void> _initCloudFirestoreSync() async {
@@ -183,6 +226,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _disposed = true;
     _fridgesSub?.cancel();
     _alertsSub?.cancel();
+    _mlAlertsSub?.cancel();
     _mqtt.disconnect();
     _fridgesNotifier.dispose();
     _clamp?.removeListener(_onClampChanged);
@@ -190,10 +234,26 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  void _updateFridges(List<FridgeUnit> nextFridges) {
+  void _updateFridges(List<FridgeUnit> nextFridges, {bool preserveMl = true}) {
     if (_disposed || !mounted) return;
+    final currentByMachine = preserveMl
+        ? {
+            for (final fridge in _fridges)
+              if (fridge.prediction.mlAlert != null)
+                fridge.prediction.deviceId: fridge.prediction.mlAlert!,
+          }
+        : <String, MlAlert>{};
+    final withMl = nextFridges.map((fridge) {
+      final existing = fridge.prediction.mlAlert;
+      final retained = existing ?? currentByMachine[fridge.prediction.deviceId];
+      return retained == null || existing != null
+          ? fridge
+          : fridge.copyWith(
+              prediction: fridge.prediction.withMlAlert(retained),
+            );
+    }).toList();
     setState(() {
-      _fridgesNotifier.value = nextFridges;
+      _fridgesNotifier.value = withMl;
     });
   }
 
@@ -241,6 +301,9 @@ class _HomeScreenState extends State<HomeScreen> {
       deviceId: room1.prediction.deviceId,
     );
     _applyPredictionToFridge(0, nextPred, alwaysNotifyIfNonHealthy: true);
+    if (_mlAlerts case final MockMlAlertRepository mock) {
+      mock.publishDemo(preset);
+    }
   }
 
   void _applyPredictionToFridge(
@@ -297,8 +360,14 @@ class _HomeScreenState extends State<HomeScreen> {
         deviceId: nextPrediction.deviceId,
         fridgeTitleEn: prevFridge.titleEn,
         fridgeTitleAr: prevFridge.titleAr,
-        faultType: nextPrediction.faultType,
-        timeToAction: nextPrediction.timeToAction,
+        faultType: nextPrediction.mlAlert == null
+            ? nextPrediction.faultType
+            : '${AppStrings(widget.lang).modelPartLabel(nextPrediction.mlAlert!)} • ${AppStrings(widget.lang).modelFaultLabel(nextPrediction.mlAlert!)}',
+        timeToAction:
+            nextPrediction.mlAlert?.leadHours != null &&
+                nextPrediction.mlAlert!.leadHours! > 0
+            ? '${nextPrediction.mlAlert!.leadHours!.round()} hours'
+            : nextPrediction.timeToAction,
         stockAtRiskEgp: nextPrediction.stockAtRiskEgp,
         kind: kind,
         timestamp: DateTime.now(),
@@ -334,6 +403,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final fridge = _fridges[index];
     final prev = fridge.prediction;
+    unawaited(
+      _mlAlerts
+          .markMaintenanceDone(prev.mlAlert?.machineId ?? prev.deviceId)
+          .catchError((_) {}),
+    );
 
     final receipt = MaintenanceResetReceipt(
       protectedStockEgp: prev.stockAtRiskEgp,
@@ -376,7 +450,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _activePopupAlert = null;
     }
     _markUnitAlertsRead(unitId);
-    _updateFridges(updated);
+    _updateFridges(updated, preserveMl: false);
 
     // Sync reset fridge state & immutable maintenance log to Cloud Firestore
     unawaited(
@@ -412,6 +486,13 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
     _alertHistory = updated;
+    MlAlert? mlAlert;
+    for (final fridge in _fridges) {
+      if (fridge.unitId == unitId) mlAlert = fridge.prediction.mlAlert;
+    }
+    if (mlAlert != null) {
+      unawaited(_mlAlerts.acknowledgeAlert(mlAlert.id).catchError((_) {}));
+    }
   }
 
   void _markAllAlertsRead() {
@@ -424,6 +505,12 @@ class _HomeScreenState extends State<HomeScreen> {
     unawaited(
       _db.markAllAlertsRead(widget.user.uid, snapshotToMark).catchError((_) {}),
     );
+    for (final fridge in _fridges) {
+      final mlAlert = fridge.prediction.mlAlert;
+      if (mlAlert != null) {
+        unawaited(_mlAlerts.acknowledgeAlert(mlAlert.id).catchError((_) {}));
+      }
+    }
   }
 
   void _onClampChanged() {
@@ -890,6 +977,9 @@ class _HomeScreenState extends State<HomeScreen> {
       0,
       (sum, f) => sum + f.prediction.wastedEgpMonthly,
     );
+    final hasIncompleteMlData = _fridges.any(
+      (fridge) => fridge.prediction.incompleteData,
+    );
     final urgentFridge = _mostUrgentAlertFridge();
     final urgentClamp = _clamp?.urgentAlert;
     final bellCount = _unreadAlertCount + (_clamp?.badgeCount ?? 0);
@@ -1184,6 +1274,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   _TopKpiSummaryRow(
                     totalStockAtRiskEgp: totalStockAtRiskEgp,
                     totalWastedEgp: totalWastedEgp,
+                    hasIncompleteMlData: hasIncompleteMlData,
                     strings: s,
                   ),
                   const SizedBox(height: 20),
@@ -1560,11 +1651,13 @@ class _TopKpiSummaryRow extends StatelessWidget {
   const _TopKpiSummaryRow({
     required this.totalStockAtRiskEgp,
     required this.totalWastedEgp,
+    required this.hasIncompleteMlData,
     required this.strings,
   });
 
   final int totalStockAtRiskEgp;
   final int totalWastedEgp;
+  final bool hasIncompleteMlData;
   final AppStrings strings;
 
   @override
@@ -1629,7 +1722,9 @@ class _TopKpiSummaryRow extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: AlignmentDirectional.centerStart,
                     child: Text(
-                      strings.formatEgp(totalStockAtRiskEgp),
+                      hasIncompleteMlData
+                          ? strings.missingStaleData
+                          : strings.formatEgp(totalStockAtRiskEgp),
                       key: const Key('summary_stock_egp_value'),
                       style: TextStyle(
                         fontSize: 21,
@@ -1777,7 +1872,7 @@ class _FridgeVisualCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          strings.fridgeGoods(fridge),
+                          '${strings.fridgeGoods(fridge)}${p.mlAlert?.machineId == null ? '' : ' [${p.mlAlert!.machineId}]'}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -1818,14 +1913,19 @@ class _FridgeVisualCard extends StatelessWidget {
                                 : FrozenGuardTheme.line,
                           ),
                         ),
-                        child: Text(
-                          strings.shortStatusBadge(p),
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: p.online
-                                ? colors.darkText
-                                : FrozenGuardTheme.subInk,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 132),
+                          child: Text(
+                            strings.shortStatusBadge(p),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: p.online
+                                  ? colors.darkText
+                                  : FrozenGuardTheme.subInk,
+                            ),
                           ),
                         ),
                       ),

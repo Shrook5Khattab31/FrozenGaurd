@@ -49,7 +49,7 @@ class UnitDetailsScreen extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    '${s.fridgeGoods(fridge)} • #${p.deviceId}',
+                    '${s.fridgeGoods(fridge)} • #${p.mlAlert?.machineId ?? p.deviceId}',
                     style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -63,11 +63,27 @@ class UnitDetailsScreen extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
               children: [
                 // 1. Large Status Banner colored green, amber, or red + sensor ID (#FG-01)
-                _StatusBanner(
-                  prediction: p,
-                  colors: colors,
-                  strings: s,
-                ),
+                _StatusBanner(prediction: p, colors: colors, strings: s),
+                if (p.mlAlert?.sensorNote?.trim().isNotEmpty == true) ...[
+                  const SizedBox(height: 10),
+                  Semantics(
+                    liveRegion: true,
+                    label: s.sensorNoteLabel(p.mlAlert!.sensorNote!),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF7D6),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFE8C547)),
+                      ),
+                      child: Text(
+                        s.sensorNoteLabel(p.mlAlert!.sensorNote!),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
 
                 // Before vs. After Confirmation Card (saved stock & monthly EGP)
                 if (fridge.lastResetReceipt != null) ...[
@@ -109,10 +125,7 @@ class UnitDetailsScreen extends StatelessWidget {
                 const SizedBox(height: 10),
 
                 // 4. Four clean sensor tiles with icons
-                _SensorTilesGrid(
-                  fridge: fridge,
-                  strings: s,
-                ),
+                _SensorTilesGrid(fridge: fridge, strings: s),
               ],
             ),
             // 5. Single primary button at the bottom: "Mark Maintenance Done"
@@ -215,7 +228,7 @@ class _StatusBanner extends StatelessWidget {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      '#${prediction.deviceId}',
+                      '#${prediction.mlAlert?.machineId ?? prediction.deviceId}',
                       key: const Key('details_sensor_id'),
                       style: const TextStyle(
                         fontSize: 12,
@@ -226,15 +239,33 @@ class _StatusBanner extends StatelessWidget {
                   ],
                 ),
               ),
-              Text(
-                '${prediction.healthScore}%',
-                key: const Key('details_health_score'),
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w900,
-                  color: colors.main,
+              if (prediction.mlAlert == null)
+                Text(
+                  '${prediction.healthScore}%',
+                  key: const Key('details_health_score'),
+                  style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w900,
+                    color: colors.main,
+                  ),
+                )
+              else
+                Flexible(
+                  child: Text(
+                    prediction.incompleteData
+                        ? strings.missingStaleData
+                        : strings.modelScoresText(
+                            prediction.mlAlert!.partScore,
+                            prediction.mlAlert!.codeScore,
+                          ),
+                    textAlign: TextAlign.end,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                      color: colors.main,
+                    ),
+                  ),
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 14),
@@ -254,15 +285,38 @@ class _StatusBanner extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      strings.plainIssueTitle(prediction),
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                        color: colors.darkText,
-                        height: 1.25,
+                    if (prediction.mlAlert == null)
+                      Text(
+                        strings.plainIssueTitle(prediction),
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: colors.darkText,
+                          height: 1.25,
+                        ),
+                      )
+                    else ...[
+                      Text(
+                        prediction.incompleteData
+                            ? strings.missingStaleData
+                            : strings.modelPartLabel(prediction.mlAlert!),
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: colors.darkText,
+                          height: 1.25,
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 3),
+                      Text(
+                        strings.modelFaultLabel(prediction.mlAlert!),
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: colors.darkText,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -431,10 +485,7 @@ class _GuidanceStepTile extends StatelessWidget {
 }
 
 class _BeforeAfterSavingsCard extends StatelessWidget {
-  const _BeforeAfterSavingsCard({
-    required this.receipt,
-    required this.strings,
-  });
+  const _BeforeAfterSavingsCard({required this.receipt, required this.strings});
 
   final MaintenanceResetReceipt receipt;
   final AppStrings strings;
@@ -695,10 +746,7 @@ class _FinancialPillsRow extends StatelessWidget {
 }
 
 class _SensorTilesGrid extends StatelessWidget {
-  const _SensorTilesGrid({
-    required this.fridge,
-    required this.strings,
-  });
+  const _SensorTilesGrid({required this.fridge, required this.strings});
 
   final FridgeUnit fridge;
   final AppStrings strings;
@@ -802,9 +850,7 @@ class _SensorTile extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
         side: BorderSide(
-          color: highlightWarn
-              ? FrozenGuardTheme.amber
-              : FrozenGuardTheme.line,
+          color: highlightWarn ? FrozenGuardTheme.amber : FrozenGuardTheme.line,
           width: highlightWarn ? 1.6 : 1.2,
         ),
       ),

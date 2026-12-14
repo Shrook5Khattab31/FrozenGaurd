@@ -2,14 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 
 import '../models/cold_room.dart';
+import '../models/ml_alert.dart';
 
 enum AppLang {
   en,
   ar;
 
   bool get isAr => this == AppLang.ar;
-  TextDirection get direction =>
-      isAr ? TextDirection.rtl : TextDirection.ltr;
+  TextDirection get direction => isAr ? TextDirection.rtl : TextDirection.ltr;
 }
 
 /// Simple plain English & everyday Egyptian-friendly Arabic strings.
@@ -35,15 +35,25 @@ class AppStrings {
   String demoChipLabel(DemoPreset preset) {
     switch (preset) {
       case DemoPreset.healthy:
-        return isAr ? 'سليمة' : 'Healthy';
-      case DemoPreset.coilIcing:
-        return isAr ? 'ثلج المكثف' : 'Coil Icing';
-      case DemoPreset.motorOverheating:
-        return isAr ? 'سخونة الموتور' : 'Motor Overheating';
-      case DemoPreset.gasLeak:
-        return isAr ? 'تسريب فريون' : 'Gas Leak';
-      case DemoPreset.doorOpen:
-        return isAr ? 'الباب مفتوح' : 'Door Open';
+        return isAr ? 'طبيعي' : 'Normal';
+      case DemoPreset.condenserFouling:
+        return isAr
+            ? 'اتساخ المكثف (COND_DIRT)'
+            : 'Condenser Fouling (COND_DIRT)';
+      case DemoPreset.compressorDegradation:
+        return isAr
+            ? 'تدهور الضاغط (COMP_DEGRAD)'
+            : 'Compressor Degradation (COMP_DEGRAD)';
+      case DemoPreset.compressorWear:
+        return isAr ? 'تآكل الضاغط (COMP_WEAR)' : 'Compressor Wear (COMP_WEAR)';
+      case DemoPreset.fanDegradation:
+        return isAr
+            ? 'تدهور المروحة (FAN_DEGRAD)'
+            : 'Fan Degradation (FAN_DEGRAD)';
+      case DemoPreset.defrostFailure:
+        return isAr
+            ? 'فشل إزالة الثلج (DEFROST_FAIL)'
+            : 'Defrost Failure (DEFROST_FAIL)';
     }
   }
 
@@ -76,7 +86,7 @@ class AppStrings {
 
   // Home KPI cards
   String get inventoryAtRisk =>
-      isAr ? 'بضاعة معرضة للتلف' : 'Inventory at Risk';
+      isAr ? 'قيمة البضاعة المعرضة للخطر (ج.م)' : 'Inventory at Risk (EGP)';
 
   String get monthlyWastedElectricity =>
       isAr ? 'هدر الكهرباء الشهري' : 'Monthly Wasted Electricity';
@@ -110,17 +120,27 @@ class AppStrings {
   /// Short plain-language badge on Fridge cards.
   String shortStatusBadge(FridgePrediction p) {
     if (!p.online) return offlineBadge;
+    if (p.incompleteData) return missingStaleData;
+    if (p.mlAlert != null) {
+      final code = p.mlAlert!.predictedCode;
+      if (code == 'NORMAL') return isAr ? 'طبيعي' : 'Normal';
+      return modelFaultLabel(p.mlAlert!);
+    }
     if (p.isDoorOpenOnly) return isAr ? 'اقفل الباب' : 'Close Door';
     if (p.level == HealthLevel.healthy) return isAr ? 'شغالة تمام' : 'Healthy';
 
     final lower = p.faultType.toLowerCase();
-    if (lower.contains('overheat') || lower.contains('burn') || lower.contains('motor')) {
+    if (lower.contains('overheat') ||
+        lower.contains('burn') ||
+        lower.contains('motor')) {
       return isAr ? 'خطر سخونة الموتور' : 'Overheating Risk';
     }
     if (lower.contains('coil') || lower.contains('icing')) {
       return isAr ? 'ثلج على المكثف' : 'Coil Icing';
     }
-    if (lower.contains('leak') || lower.contains('gas') || lower.contains('refrigerant')) {
+    if (lower.contains('leak') ||
+        lower.contains('gas') ||
+        lower.contains('refrigerant')) {
       return isAr ? 'تسريب فريون' : 'Gas Leak';
     }
     if (lower.contains('fan')) {
@@ -131,6 +151,12 @@ class AppStrings {
 
   /// Plain-language fault headline for banners & notifications.
   String plainIssueTitle(FridgePrediction p) {
+    if (p.incompleteData) return missingStaleData;
+    if (p.mlAlert != null) {
+      final part = modelPartLabel(p.mlAlert!);
+      final subtype = modelFaultLabel(p.mlAlert!);
+      return '$part • $subtype';
+    }
     if (p.isDoorOpenOnly) {
       return isAr
           ? 'الباب مفتوح — اقفله للحفاظ على التبريد'
@@ -148,13 +174,19 @@ class AppStrings {
     if (lower.contains('door')) {
       return isAr ? 'الباب مفتوح — اقفل الباب' : 'Door Left Open — Close Door';
     }
-    if (lower.contains('overheat') || lower.contains('motor') || lower.contains('bearing')) {
-      return isAr ? 'سخونة عالية في موتور الكباس' : 'Compressor Motor Overheating';
+    if (lower.contains('overheat') ||
+        lower.contains('motor') ||
+        lower.contains('bearing')) {
+      return isAr
+          ? 'سخونة عالية في موتور الكباس'
+          : 'Compressor Motor Overheating';
     }
     if (lower.contains('coil') || lower.contains('icing')) {
       return isAr ? 'تراكم ثلج على مواسير المكثف' : 'Condenser Coil Icing';
     }
-    if (lower.contains('leak') || lower.contains('gas') || lower.contains('refrigerant')) {
+    if (lower.contains('leak') ||
+        lower.contains('gas') ||
+        lower.contains('refrigerant')) {
       return isAr ? 'تسريب غاز الفريون' : 'Cooling Gas (Freon) Leak';
     }
     if (lower.contains('fan')) {
@@ -173,6 +205,17 @@ class AppStrings {
   }
 
   String actWindowText(FridgePrediction p) {
+    if (p.incompleteData) return missingStaleData;
+    final lead = p.mlAlert?.leadHours;
+    if (lead != null && lead > 0) {
+      final hours = lead.round();
+      return isAr
+          ? 'إنذار مبكر: قبل العطل بنحو $hours ساعة'
+          : 'Early warning: ~$hours h before failure';
+    }
+    if (p.mlAlert != null && p.mlAlert!.predictedCode == 'NORMAL') {
+      return isAr ? 'مراقبة طبيعية' : 'Normal model output';
+    }
     if (p.level == HealthLevel.healthy && !p.isDoorOpenOnly) {
       return isAr ? 'مراقبة مستمرة 24/7 • آمنة' : '24/7 Monitored • All Safe';
     }
@@ -181,7 +224,9 @@ class AppStrings {
           ? 'مفيش عطل ميكانيكي — تنبيهات الحرق متوقفة مؤقتاً'
           : 'No mechanical fault — burnout alarms suppressed';
     }
-    final raw = p.timeToAction.trim().isEmpty ? '4 hours' : p.timeToAction.trim();
+    final raw = p.timeToAction.trim().isEmpty
+        ? '4 hours'
+        : p.timeToAction.trim();
     if (isAr) {
       return 'اتصرف خلال ${_translateDurationAr(raw)}';
     }
@@ -196,9 +241,55 @@ class AppStrings {
       isAr ? 'خطوة 1 — احمِ البضاعة:' : 'Step 1 — Protect Stock:';
 
   String get step2FixMachineTitle =>
-      isAr ? 'خطوة 2 — صلح الثلاجة:' : 'Step 2 — Fix Machine:';
+      isAr ? 'خطوة 2 — افحص المكوّن:' : 'Step 2 — Inspect Component:';
+
+  String get modelScoreLabel => isAr ? 'درجة النموذج' : 'Model Score';
+  String get componentScoreLabel => isAr ? 'المكوّن' : 'Component';
+  String get subtypeScoreLabel => isAr ? 'النوع الفرعي' : 'Subtype';
+  String get missingStaleData =>
+      isAr ? 'بيانات مفقودة / قديمة' : 'Missing / Stale Data';
+  String sensorNoteLabel(String note) =>
+      isAr ? 'ملاحظة الحساس: $note' : 'Sensor note: $note';
+  String modelPartLabel(MlAlert alert) {
+    if (alert.incompleteData) return missingStaleData;
+    if (!isAr) return alert.predictedPart ?? missingStaleData;
+    return switch (alert.predictedCode) {
+      'NORMAL' => 'طبيعي',
+      'COND_DIRT' => 'المكثف',
+      'COMP_DEGRAD' || 'COMP_WEAR' => 'الضاغط',
+      'FAN_DEGRAD' => 'المروحة',
+      'DEFROST_FAIL' => 'نظام إزالة الثلج',
+      _ => alert.predictedPart ?? missingStaleData,
+    };
+  }
+
+  String modelFaultLabel(MlAlert alert) {
+    if (alert.incompleteData) return missingStaleData;
+    if (!isAr) return alert.faultType ?? missingStaleData;
+    return switch (alert.predictedCode) {
+      'NORMAL' => 'طبيعي',
+      'COND_DIRT' => 'اتساخ المكثف',
+      'COMP_DEGRAD' => 'تدهور الضاغط',
+      'COMP_WEAR' => 'تآكل الضاغط',
+      'FAN_DEGRAD' => 'تدهور المروحة',
+      'DEFROST_FAIL' => 'فشل إزالة الثلج',
+      _ => alert.faultType ?? missingStaleData,
+    };
+  }
+
+  String modelScoresText(double? partScore, double? codeScore) {
+    final part = partScore == null ? '—' : '${(partScore * 100).round()}%';
+    final code = codeScore == null ? '—' : '${(codeScore * 100).round()}%';
+    return '$modelScoreLabel: $componentScoreLabel $part • $subtypeScoreLabel $code';
+  }
 
   String stockGuidanceText(FridgePrediction p) {
+    if (p.incompleteData) return missingStaleData;
+    if (p.mlAlert != null) {
+      return isAr
+          ? 'احمِ المنتجات المجمدة وانقلها إلى تخزين بديل مناسب عند الحاجة.'
+          : 'Protect frozen stock and move it to suitable backup storage if needed.';
+    }
     if (!isAr) return p.stockGuidance;
     if (p.isDoorOpenOnly) {
       return 'اقفل باب الثلاجة بإحكام فوراً لمنع دخول الهواء الساخن.';
@@ -220,6 +311,14 @@ class AppStrings {
   }
 
   String maintenanceGuidanceText(FridgePrediction p) {
+    if (p.incompleteData) return missingStaleData;
+    if (p.mlAlert != null) {
+      final part = modelPartLabel(p.mlAlert!);
+      final subtype = modelFaultLabel(p.mlAlert!);
+      return isAr
+          ? 'افحص مكوّن $part وتحقق من النوع الفرعي: $subtype.'
+          : 'Inspect $part and verify the predicted subtype: $subtype.';
+    }
     if (!isAr) return p.maintenanceGuidance;
     if (p.isDoorOpenOnly) {
       return 'لا يوجد عطل في الموتور — تم إيقاف الإنذارات الكاذبة لحين غلق الباب.';
@@ -261,8 +360,9 @@ class AppStrings {
   String get alreadyHealthyBtn =>
       isAr ? 'الثلاجة سليمة ✓' : 'Fridge is Healthy ✓';
 
-  String get maintenanceSavedTitle =>
-      isAr ? 'تمت الصيانة وحماية البضاعة بنجاح!' : 'Maintenance Done — Alert Cleared!';
+  String get maintenanceSavedTitle => isAr
+      ? 'تمت الصيانة وحماية البضاعة بنجاح!'
+      : 'Maintenance Done — Alert Cleared!';
 
   String get beforeLabel => isAr ? 'قبل الصيانة' : 'Before';
   String get afterLabel => isAr ? 'بعد الصيانة' : 'After';
