@@ -76,6 +76,53 @@ rules_version = '2';
 //      - savedMonthlyEgp: int (>= 0)
 //      - completedAt: timestamp
 //
+// 5. Collection: /users/{userId}/clamp_units/{unitId}
+//    Document ID: {unitId} (must match unitId field)
+//    Operations: Owner read, create, update, delete
+//    Fields:
+//      - unitId: string (required, immutable, 1..64 chars, must equal unitId)
+//      - configJson: string (required, 1..8192 chars)
+//      - healthState: string (required, in ['learning', 'normal', 'watch', 'actNow'])
+//      - featuresJson: string | null (optional, 0..32768 chars)
+//      - updatedAt: timestamp (required)
+//
+// 6. Collection: /users/{userId}/detections/{detectionId}
+//    Document ID: {detectionId} (must match detectionId field)
+//    Operations: Owner read, create, update, delete
+//    Fields:
+//      - detectionId: string (required, immutable, 1..96 chars, must equal detectionId)
+//      - unitId: string (required, immutable, 1..64 chars)
+//      - ruleId: string (required, immutable, in ['R1','R2','R3','R4','R5','R6','R7','R8','R9'])
+//      - severity: string (required, in ['info', 'warning', 'urgent'])
+//      - status: string (required, in ['open', 'acknowledged', 'dismissed'])
+//      - payloadJson: string (required, 1..8192 chars)
+//      - mutedUntilMs: int | null (optional, >= 0)
+//      - updatedAt: timestamp (required)
+//
+// 7. Collection: /users/{userId}/interventions/{interventionId}
+//    Document ID: {interventionId} (must match interventionId field)
+//    Operations: Owner read, create, delete (append-only immutable: update disallowed)
+//    Fields (all required):
+//      - interventionId: string (1..96 chars, must equal interventionId)
+//      - unitId: string (1..64 chars)
+//      - unitName: string (0..120 chars)
+//      - actionSummary: string (1..240 chars)
+//      - notes: string (0..1000 chars)
+//      - resetBaseline: bool
+//      - loggedAt: timestamp
+//
+// 8. Collection: /users/{userId}/alert_settings/{docId}
+//    Document ID: {docId} (e.g. 'preferences')
+//    Operations: Owner read, create, update, delete
+//    Fields:
+//      - quietStartHour: int (required, 0..23)
+//      - quietEndHour: int (required, 0..23)
+//      - primaryContact: string (required, 0..160 chars)
+//      - secondaryContact: string (required, 0..160 chars)
+//      - fcmToken: string | null (optional, 0..1024 chars)
+//      - onboardingCompleted: bool (required)
+//      - updatedAt: timestamp (required)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -297,6 +344,127 @@ service cloud.firestore {
         data.completedAt is timestamp;
     }
 
+    // 5. Clamp-Monitored Store Unit Validator (`/users/{userId}/clamp_units/{unitId}`)
+    function isValidClampUnit(data, unitId) {
+      let allowedFields = [
+        'unitId',
+        'configJson',
+        'healthState',
+        'featuresJson',
+        'updatedAt'
+      ];
+      let requiredFields = [
+        'unitId',
+        'configJson',
+        'healthState',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        isBoundedString(data.unitId, 1, 64) &&
+        data.unitId == unitId &&
+        isBoundedString(data.configJson, 1, 8192) &&
+        data.healthState is string &&
+        data.healthState in ['learning', 'normal', 'watch', 'actNow'] &&
+        isOptionalNullableString(data, 'featuresJson', 0, 32768) &&
+        data.updatedAt is timestamp;
+    }
+
+    // 6. Rule Detection Validator (`/users/{userId}/detections/{detectionId}`)
+    function isValidDetection(data, detectionId) {
+      let allowedFields = [
+        'detectionId',
+        'unitId',
+        'ruleId',
+        'severity',
+        'status',
+        'payloadJson',
+        'mutedUntilMs',
+        'updatedAt'
+      ];
+      let requiredFields = [
+        'detectionId',
+        'unitId',
+        'ruleId',
+        'severity',
+        'status',
+        'payloadJson',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        isBoundedString(data.detectionId, 1, 96) &&
+        data.detectionId == detectionId &&
+        isBoundedString(data.unitId, 1, 64) &&
+        data.ruleId is string &&
+        data.ruleId in ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9'] &&
+        data.severity is string &&
+        data.severity in ['info', 'warning', 'urgent'] &&
+        data.status is string &&
+        data.status in ['open', 'acknowledged', 'dismissed'] &&
+        isBoundedString(data.payloadJson, 1, 8192) &&
+        (!('mutedUntilMs' in data) ||
+          data.mutedUntilMs == null ||
+          (data.mutedUntilMs is int && data.mutedUntilMs >= 0)) &&
+        data.updatedAt is timestamp;
+    }
+
+    // 7. Technician / Owner Intervention Log Validator (`/users/{userId}/interventions/{interventionId}`)
+    function isValidIntervention(data, interventionId) {
+      let fields = [
+        'interventionId',
+        'unitId',
+        'unitName',
+        'actionSummary',
+        'notes',
+        'resetBaseline',
+        'loggedAt'
+      ];
+      return hasExactFields(data, fields) &&
+        isBoundedString(data.interventionId, 1, 96) &&
+        data.interventionId == interventionId &&
+        isBoundedString(data.unitId, 1, 64) &&
+        isBoundedString(data.unitName, 0, 120) &&
+        isBoundedString(data.actionSummary, 1, 240) &&
+        isBoundedString(data.notes, 0, 1000) &&
+        data.resetBaseline is bool &&
+        data.loggedAt is timestamp;
+    }
+
+    // 8. Owner Alert Preferences Validator (`/users/{userId}/alert_settings/{docId}`)
+    function isValidAlertSettings(data) {
+      let allowedFields = [
+        'quietStartHour',
+        'quietEndHour',
+        'primaryContact',
+        'secondaryContact',
+        'fcmToken',
+        'onboardingCompleted',
+        'updatedAt'
+      ];
+      let requiredFields = [
+        'quietStartHour',
+        'quietEndHour',
+        'primaryContact',
+        'secondaryContact',
+        'onboardingCompleted',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        data.quietStartHour is int &&
+        data.quietStartHour >= 0 &&
+        data.quietStartHour <= 23 &&
+        data.quietEndHour is int &&
+        data.quietEndHour >= 0 &&
+        data.quietEndHour <= 23 &&
+        isBoundedString(data.primaryContact, 0, 160) &&
+        isBoundedString(data.secondaryContact, 0, 160) &&
+        isOptionalNullableString(data, 'fcmToken', 0, 1024) &&
+        data.onboardingCompleted is bool &&
+        data.updatedAt is timestamp;
+    }
+
     // ===============================================================
     // Collection Security Rules
     // ===============================================================
@@ -338,6 +506,47 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidMaintenanceLog(request.resource.data);
         allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+
+      // Clamp-monitored cold-store unit configs & extracted feature snapshots
+      match /clamp_units/{unitId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidClampUnit(request.resource.data, unitId);
+        allow update: if isOwner(userId) &&
+          isValidClampUnit(request.resource.data, unitId) &&
+          areImmutableFieldsUnchanged(['unitId']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Rule detections (R1..R9) per monitored cold-store unit
+      match /detections/{detectionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidDetection(request.resource.data, detectionId);
+        allow update: if isOwner(userId) &&
+          isValidDetection(request.resource.data, detectionId) &&
+          areImmutableFieldsUnchanged(['detectionId', 'unitId', 'ruleId']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Append-only intervention & baseline-reset history
+      match /interventions/{interventionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidIntervention(request.resource.data, interventionId);
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+
+      // Owner quiet-hours & alert notification preferences
+      match /alert_settings/{docId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidAlertSettings(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidAlertSettings(request.resource.data);
         allow delete: if isOwner(userId);
       }
     }
