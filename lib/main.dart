@@ -6,6 +6,10 @@ import 'l10n/app_strings.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
 import 'services/auth_service.dart';
+import 'services/clamp_alert_coordinator.dart';
+import 'services/clamp_notification_service.dart';
+import 'services/clamp_reading_source.dart';
+import 'services/clamp_storage_service.dart';
 import 'services/firestore_repository.dart';
 import 'services/local_notification_service.dart';
 import 'services/mqtt_service.dart';
@@ -16,7 +20,17 @@ Future<void> main() async {
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
-  runApp(const FrozenGuardApp());
+  runApp(
+    FrozenGuardApp(
+      clampAlertsFactory: (uid) => ClampAlertCoordinator(
+        uid: uid,
+        store: OfflineFirstClampStore(),
+        notifier: SystemClampNotificationService(),
+        source: MqttClampReadingSource(),
+        push: FcmPushRegistrationService(),
+      ),
+    ),
+  );
 }
 
 /// Simple StatefulWidget root managing EN/AR language toggle and Firebase Auth gate.
@@ -27,12 +41,14 @@ class FrozenGuardApp extends StatefulWidget {
     this.database,
     this.mqttClient,
     this.localNotifier,
+    this.clampAlertsFactory,
   });
 
   final AuthGateway? auth;
   final FrozenGuardDatabaseGateway? database;
   final FrozenGuardMqttClient? mqttClient;
   final LocalAlertNotifier? localNotifier;
+  final ClampAlertCoordinator Function(String uid)? clampAlertsFactory;
 
   @override
   State<FrozenGuardApp> createState() => _FrozenGuardAppState();
@@ -82,6 +98,7 @@ class _FrozenGuardAppState extends State<FrozenGuardApp> {
             onToggleLanguage: _toggleLanguage,
             mqttClient: widget.mqttClient,
             localNotifier: widget.localNotifier,
+            clampAlertsFactory: widget.clampAlertsFactory,
           );
         },
       ),

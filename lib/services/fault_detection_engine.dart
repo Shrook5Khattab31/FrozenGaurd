@@ -60,10 +60,13 @@ class FaultDetectionEngine {
         return;
       }
 
-      if (previous != null && previous.isActiveForDashboard) {
+      // A rise in severity starts a new alert (and its own escalation clock).
+      // Severity is not lowered while active, so it cannot flap past cooldowns.
+      if (previous != null &&
+          previous.isActiveForDashboard &&
+          severity.index <= previous.severity.index) {
         candidates.add(
           previous.copyWith(
-            severity: severity,
             evidenceNumbers: evidence,
             updatedAtMs: nowMs,
           ),
@@ -95,10 +98,14 @@ class FaultDetectionEngine {
         ruleId: RuleId.r9,
         severity: AlertSeverity.info,
         provenance: ThresholdProvenance.unvalidatedIndicative,
+        // Only what was actually measured for the condition that fired.
         evidence: {
-          'contradictionMin': features.sensorContradictionMinutes > 0
-              ? features.sensorContradictionMinutes
-              : 25.0,
+          if (features.sensorContradictionMinutes >= 15.0)
+            'contradictionMin': features.sensorContradictionMinutes
+          else if (invalidPf)
+            'pf': features.matchedLoadPf!
+          else
+            'flatSamples': 25.0,
           'powerW': features.steadyPowerAmbientNormW,
         },
       );

@@ -33,7 +33,10 @@ class ClampAlertDetailScreen extends StatelessWidget {
     final s = ClampStrings(lang);
     final pal = paletteForSeverity(detection.severity);
     final title = s.alertTitle(unitConfig, detection.severity);
-    final bodySentence = s.detectionEvidenceSentence(detection);
+    final bodySentence = s.detectionEvidenceSentence(
+      detection,
+      hasAmbientSensor: unitConfig.hasAmbientTempSensor,
+    );
     final actionText = s.recommendedActionFor(detection.severity);
 
     return Directionality(

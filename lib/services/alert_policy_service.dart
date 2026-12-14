@@ -20,8 +20,9 @@ class AlertDispatchDecision {
 
 /// Enforces exact alerting rules:
 /// - `info`: in-app only (never pushes, no badge).
-/// - `warning`: push + badge, 6 h cooldown, quiet hours 22:00-06:00 respected,
-///   unacknowledged re-notifies after 24 h + secondary contact escalation.
+/// - `warning`: push + badge, quiet hours 22:00-06:00 respected. Unacknowledged,
+///   it re-notifies once after 24 h (never within the 6 h cooldown) and
+///   escalates to the secondary contact.
 /// - `urgent`: high-priority push + banner, 30 min cooldown, bypasses quiet hours,
 ///   unacknowledged escalates after 1 h.
 /// - Acknowledge keeps detection open (`status == acknowledged`) while halting re-notifications.
@@ -43,9 +44,9 @@ class AlertPolicyService {
     final currentTime = now ?? DateTime.now();
     final nowMs = currentTime.millisecondsSinceEpoch;
 
-    // Dismissed & within 7-day mute window -> completely silent
-    if (detection.status == DetectionStatus.dismissed &&
-        detection.isMutedAt(currentTime)) {
+    // Dismissed is silent. After the 7-day mute the engine opens a new
+    // detection if the signal is still there.
+    if (detection.status == DetectionStatus.dismissed) {
       return AlertDispatchDecision(
         updatedDetection: detection,
         shouldPushNotification: false,
@@ -81,28 +82,34 @@ class AlertPolicyService {
     }
 
     final isUrgent = detection.severity == AlertSeverity.urgent;
+    final last = detection.lastNotifiedAtMs;
     final ageSinceDetected = Duration(
       milliseconds: nowMs - detection.detectedAtMs,
     );
-    final escalationLimit = isUrgent
-        ? urgentEscalationAfter
-        : warningEscalationAfter;
-    final shouldEscalate = ageSinceDetected >= escalationLimit;
+    final escalationDue =
+        ageSinceDetected >= escalationAfter(detection.severity);
+    final sinceLast =
+        last == null ? null : Duration(milliseconds: nowMs - last);
 
-    final cooldown = isUrgent ? urgentCooldown : warningCooldown;
-    final withinCooldown = detection.lastNotifiedAtMs != null &&
-        Duration(milliseconds: nowMs - detection.lastNotifiedAtMs!) < cooldown;
-
-    // Warning re-notification check at 24h boundary even if previously notified >6h ago
-    final inQuietHours = settings.isWithinQuietHours(currentTime);
-    final suppressedByQuiet = !isUrgent && inQuietHours;
-
-    final shouldPush = !withinCooldown && !suppressedByQuiet;
+    final bool due;
+    if (sinceLast == null) {
+      due = true;
+    } else if (isUrgent) {
+      due = sinceLast >= urgentCooldown;
+    } else {
+      due = escalationDue &&
+          !detection.escalatedToSecondary &&
+          sinceLast >= warningCooldown;
+    }
+    final suppressedByQuiet =
+        due && !isUrgent && settings.isWithinQuietHours(currentTime);
+    final shouldPush = due && !suppressedByQuiet;
 
     final nextDetection = detection.copyWith(
-      lastNotifiedAtMs: shouldPush ? nowMs : detection.lastNotifiedAtMs,
-      escalatedToSecondary:
-          detection.escalatedToSecondary || shouldEscalate,
+      lastNotifiedAtMs: shouldPush ? nowMs : last,
+      // A warning counts as escalated only once that push actually goes out.
+      escalatedToSecondary: detection.escalatedToSecondary ||
+          (escalationDue && (isUrgent || shouldPush)),
     );
 
     return AlertDispatchDecision(
@@ -112,6 +119,65 @@ class AlertPolicyService {
       countsInUnreadBadge: true,
       suppressedByQuietHours: suppressedByQuiet,
       escalatedToSecondary: nextDetection.escalatedToSecondary,
+    );
+  }
+
+  static Duration escalationAfter(AlertSeverity severity) =>
+      severity == AlertSeverity.urgent
+          ? urgentEscalationAfter
+          : warningEscalationAfter;
+
+  /// Reminders to hand to the OS after the first push, so they fire with the
+  /// app closed: urgent at 30 min and 1 h, warning once at 24 h (moved to the
+  /// end of quiet hours if needed).
+  static List<DateTime> followUpTimes(
+    RuleDetection detection,
+    OwnerAlertSettings settings,
+  ) {
+    if (detection.status != DetectionStatus.open ||
+        detection.severity == AlertSeverity.info ||
+        detection.lastNotifiedAtMs == null) {
+      return const [];
+    }
+    final detected =
+        DateTime.fromMillisecondsSinceEpoch(detection.detectedAtMs);
+    if (detection.severity == AlertSeverity.urgent) {
+      return [
+        detected.add(urgentCooldown),
+        detected.add(urgentEscalationAfter),
+      ];
+    }
+    var at = detected.add(warningEscalationAfter);
+    if (settings.isWithinQuietHours(at)) {
+      var end = DateTime(at.year, at.month, at.day, settings.quietEndHour);
+      if (!end.isAfter(at)) {
+        end = DateTime(at.year, at.month, at.day + 1, settings.quietEndHour);
+      }
+      at = end;
+    }
+    return [at];
+  }
+
+  /// Counts reminders the OS has already delivered, so reopening the app does
+  /// not send them a second time.
+  static RuleDetection applyDeliveredFollowUps(
+    RuleDetection detection,
+    OwnerAlertSettings settings,
+    DateTime now,
+  ) {
+    final past = followUpTimes(detection, settings)
+        .where((t) => !t.isAfter(now))
+        .toList();
+    if (past.isEmpty ||
+        past.last.millisecondsSinceEpoch <= detection.lastNotifiedAtMs!) {
+      return detection;
+    }
+    final deliveredMs = past.last.millisecondsSinceEpoch;
+    return detection.copyWith(
+      lastNotifiedAtMs: deliveredMs,
+      escalatedToSecondary: detection.escalatedToSecondary ||
+          deliveredMs - detection.detectedAtMs >=
+              escalationAfter(detection.severity).inMilliseconds,
     );
   }
 

@@ -3,12 +3,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../l10n/app_strings.dart';
+import '../l10n/clamp_strings.dart';
+import '../models/clamp_models.dart';
 import '../models/cold_room.dart';
 import '../services/auth_service.dart';
+import '../services/clamp_alert_coordinator.dart';
 import '../services/firestore_repository.dart';
 import '../services/local_notification_service.dart';
 import '../services/mqtt_service.dart';
 import '../theme/frozenguard_theme.dart';
+import 'clamp_alert_detail_screen.dart';
 import 'unit_details_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -21,6 +25,7 @@ class HomeScreen extends StatefulWidget {
     this.database,
     this.mqttClient,
     this.localNotifier,
+    this.clampAlertsFactory,
   });
 
   final AppAuthUser user;
@@ -30,6 +35,7 @@ class HomeScreen extends StatefulWidget {
   final FrozenGuardDatabaseGateway? database;
   final FrozenGuardMqttClient? mqttClient;
   final LocalAlertNotifier? localNotifier;
+  final ClampAlertCoordinator Function(String uid)? clampAlertsFactory;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -43,6 +49,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   StreamSubscription<List<FridgeUnit>>? _fridgesSub;
   StreamSubscription<List<EarlyAlertItem>>? _alertsSub;
+  ClampAlertCoordinator? _clamp;
 
   final Map<String, MaintenanceResetReceipt> _receiptByUnit = {};
   List<EarlyAlertItem> _alertHistory = [];
@@ -66,6 +73,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _notifier = widget.localNotifier ?? SystemLocalNotificationService();
     _db = widget.database ?? FirestoreDatabaseService();
     _notifier.init();
+    _clamp = widget.clampAlertsFactory?.call(widget.user.uid);
+    _clamp
+      ?..lang = widget.lang
+      ..addListener(_onClampChanged)
+      ..start();
 
     final seeded = buildInitialFridges();
     _fridgesNotifier = ValueNotifier<List<FridgeUnit>>(seeded);
@@ -138,6 +150,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void didUpdateWidget(covariant HomeScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.lang != widget.lang) {
+      _clamp?.lang = widget.lang;
       unawaited(
         _db
             .upsertUserProfile(widget.user, langCode: widget.lang.name)
@@ -153,6 +166,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _alertsSub?.cancel();
     _mqtt.disconnect();
     _fridgesNotifier.dispose();
+    _clamp?.removeListener(_onClampChanged);
+    _clamp?.dispose();
     super.dispose();
   }
 
@@ -167,6 +182,8 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _isLiveMqtt = enableLive;
     });
+    final clampLive = _clamp?.setLive(enableLive);
+    if (clampLive != null) unawaited(clampLive);
 
     if (enableLive) {
       await _connectMqtt();
@@ -390,6 +407,68 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _onClampChanged() {
+    if (mounted && !_disposed) setState(() {});
+  }
+
+  void _openClampAlert(RuleDetection detection) {
+    final clamp = _clamp;
+    final config = clamp?.configFor(detection.unitId);
+    if (clamp == null || config == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ClampAlertDetailScreen(
+          unitConfig: config,
+          detection: detection,
+          lang: widget.lang,
+          onAcknowledge: () => clamp.acknowledge(detection.detectionId),
+          onDismissSevenDays: (reason) =>
+              clamp.dismiss(detection.detectionId, reason),
+        ),
+      ),
+    );
+  }
+
+  Widget _clampAlertTile(RuleDetection d, {VoidCallback? beforeOpen}) {
+    final s = ClampStrings(widget.lang);
+    final config = _clamp!.configFor(d.unitId)!;
+    final urgent = d.severity == AlertSeverity.urgent;
+    final contact = _clamp!.settings.secondaryContact;
+    final color = urgent
+        ? FrozenGuardTheme.red
+        : d.severity == AlertSeverity.warning
+            ? FrozenGuardTheme.amber
+            : FrozenGuardTheme.brand;
+    return Material(
+      color: color.withValues(alpha: 0.10),
+      child: ListTile(
+        leading: Icon(Icons.warning_amber_rounded, color: color),
+        title: Text(
+          s.alertTitle(config, d.severity),
+          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+        ),
+        subtitle: Text(
+          [
+            s.detectionEvidenceSentence(
+              d,
+              hasAmbientSensor: config.hasAmbientTempSensor,
+            ),
+            if (d.severity != AlertSeverity.info)
+              s.recommendedActionFor(d.severity),
+            if (d.status == DetectionStatus.acknowledged) s.acknowledgedChip,
+            if (d.escalatedToSecondary && contact.isNotEmpty)
+              s.escalateTo(contact),
+          ].join('\n'),
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        onTap: () {
+          beforeOpen?.call();
+          _openClampAlert(d);
+        },
+      ),
+    );
+  }
+
   void _openFridgeDetails(String unitId) {
     setState(() {
       _markUnitAlertsRead(unitId);
@@ -491,6 +570,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     key: const Key('confirm_signout_btn'),
                     onPressed: () async {
                       Navigator.of(sheetCtx).pop();
+                      // No scheduled alert may outlive the session.
+                      await _clamp?.cancelAllNotifications().timeout(
+                            const Duration(seconds: 3),
+                            onTimeout: () {},
+                          );
                       await widget.auth.signOut();
                     },
                     style: OutlinedButton.styleFrom(
@@ -578,7 +662,25 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                       const Divider(height: 18),
-                      if (_alertHistory.isEmpty)
+                      if (_clamp != null && _clamp!.alerts.isNotEmpty)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: MediaQuery.of(ctx).size.height * 0.3,
+                          ),
+                          child: ListView(
+                            shrinkWrap: true,
+                            children: [
+                              for (final d in _clamp!.alerts)
+                                _clampAlertTile(
+                                  d,
+                                  beforeOpen: () =>
+                                      Navigator.of(sheetCtx).pop(),
+                                ),
+                            ],
+                          ),
+                        ),
+                      if (_alertHistory.isEmpty &&
+                          (_clamp?.alerts.isEmpty ?? true))
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 28),
                           child: Center(
@@ -591,7 +693,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                         )
-                      else
+                      else if (_alertHistory.isNotEmpty)
                         ConstrainedBox(
                           constraints: BoxConstraints(
                             maxHeight: MediaQuery.of(ctx).size.height * 0.56,
@@ -706,6 +808,8 @@ class _HomeScreenState extends State<HomeScreen> {
       (sum, f) => sum + f.prediction.wastedEgpMonthly,
     );
     final urgentFridge = _mostUrgentAlertFridge();
+    final urgentClamp = _clamp?.urgentAlert;
+    final bellCount = _unreadAlertCount + (_clamp?.badgeCount ?? 0);
 
     return Directionality(
       textDirection: widget.lang.direction,
@@ -774,10 +878,10 @@ class _HomeScreenState extends State<HomeScreen> {
               visualDensity: VisualDensity.compact,
               icon: Badge(
                 key: const Key('bell_unread_badge'),
-                isLabelVisible: _unreadAlertCount > 0,
+                isLabelVisible: bellCount > 0,
                 backgroundColor: FrozenGuardTheme.red,
                 label: Text(
-                  '$_unreadAlertCount',
+                  '$bellCount',
                   style: const TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w800,
@@ -838,6 +942,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         body: Column(
           children: [
+            if (urgentClamp != null) _clampAlertTile(urgentClamp),
             if (_activePopupAlert != null)
               _InAppEarlyAlertOverlay(
                 alert: _activePopupAlert!,

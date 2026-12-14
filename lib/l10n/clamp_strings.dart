@@ -59,8 +59,15 @@ class ClampStrings {
       '${unitName(unit)} • ${severityLabel(level)}';
 
   /// Strict Alert Body: ONE plain sentence with measured numbers, NEVER a cause claim.
-  String detectionEvidenceSentence(RuleDetection d) {
+  String detectionEvidenceSentence(
+    RuleDetection d, {
+    bool hasAmbientSensor = true,
+  }) {
     final n = d.evidenceNumbers;
+    // Without an ambient sensor, no claim about outside temperature is made.
+    final similarAir = !hasAmbientSensor
+        ? ''
+        : (isAr ? ' عند نفس حرارة الجو' : ' at similar outside temperature');
     String f1(String k, [double def = 0]) =>
         (n[k] ?? def).toStringAsFixed(1);
     String f0(String k, [double def = 0]) =>
@@ -69,12 +76,12 @@ class ClampStrings {
     switch (d.ruleId) {
       case RuleId.r1:
         return isAr
-            ? 'القدرة المستقرة أقل من خط الأساس بنسبة ${f1('powerDownPct')}% بينما زاد زمن التشغيل ${f0('dutyUpPct')}% خلال ${f0('days', 5)} أيام عند نفس حرارة الجو.'
-            : 'Steady power is ${f1('powerDownPct')}% below baseline while run time is up ${f0('dutyUpPct')}% over ${f0('days', 5)} days at similar outside temperature.';
+            ? 'القدرة المستقرة أقل من خط الأساس بنسبة ${f1('powerDownPct')}% بينما زاد زمن التشغيل ${f0('dutyUpPct')}% خلال ${f0('days', 5)} أيام$similarAir.'
+            : 'Steady power is ${f1('powerDownPct')}% below baseline while run time is up ${f0('dutyUpPct')}% over ${f0('days', 5)} days$similarAir.';
       case RuleId.r2:
         return isAr
-            ? 'ارتفعت القدرة المستقرة ${f1('powerUpPct')}% ونسبة التشغيل ${f0('dutyUpPct')}% معاً خلال ${f0('days', 5)} أيام عند نفس حرارة الجو.'
-            : 'Steady power is up ${f1('powerUpPct')}% and run time is up ${f0('dutyUpPct')}% over ${f0('days', 5)} days at matched outside temperature.';
+            ? 'ارتفعت القدرة المستقرة ${f1('powerUpPct')}% ونسبة التشغيل ${f0('dutyUpPct')}% معاً خلال ${f0('days', 5)} أيام$similarAir.'
+            : 'Steady power is up ${f1('powerUpPct')}% and run time is up ${f0('dutyUpPct')}% over ${f0('days', 5)} days$similarAir.';
       case RuleId.r3:
         return isAr
             ? 'تغيرت القدرة فجأة بنسبة ${f1('stepPowerPct')}% ووصلت نسبة التشغيل إلى ${f0('dutyPct')}%.'
@@ -100,6 +107,16 @@ class ClampStrings {
             ? 'بدأ الكباس ${f0('startsPerHr')} مرة/ساعة بأقل زمن تشغيل ${f1('minRunMin')} دقيقة (الحد: ${f0('limitStartsPerHr')}/ساعة و${f1('limitMinRunMin')} دقيقة).'
             : 'Compressor started ${f0('startsPerHr')} times/hour with minimum run time ${f1('minRunMin')} min (limit: ${f0('limitStartsPerHr')}/hr, ${f1('limitMinRunMin')} min).';
       case RuleId.r9:
+        if (n.containsKey('pf')) {
+          return isAr
+              ? 'قرأ المشبك معامل قدرة ${(n['pf']!).toStringAsFixed(2)} عند ${f0('powerW')} واط، وهو خارج النطاق الصالح.'
+              : 'The clamp reported a power factor of ${(n['pf']!).toStringAsFixed(2)} at ${f0('powerW')} W, outside the valid range.';
+        }
+        if (n.containsKey('flatSamples')) {
+          return isAr
+              ? 'لم تتغير قراءة القدرة (${f0('powerW')} واط) خلال آخر ${f0('flatSamples')} قراءة.'
+              : 'The clamp power reading stayed at ${f0('powerW')} W across the last ${f0('flatSamples')} samples.';
+        }
         return isAr
             ? 'تعارضت قراءات الحساسات مع إشارة القدرة الكهربائية لمدة ${f0('contradictionMin')} دقيقة.'
             : 'Sensor readings contradicted the clamp power signal for ${f0('contradictionMin')} minutes.';
@@ -322,6 +339,8 @@ class ClampStrings {
   String mutedUntilText(int ms) => isAr
       ? 'مكتومة حتى ${_dtFmt.format(DateTime.fromMillisecondsSinceEpoch(ms))}'
       : 'Muted until ${_dtFmt.format(DateTime.fromMillisecondsSinceEpoch(ms))}';
+  String escalateTo(String contact) =>
+      isAr ? 'تواصل مع: $contact' : 'Contact: $contact';
   String get escalatedNotice => isAr
       ? 'تم التصعيد إلى جهة الاتصال الاحتياطية لعدم التأكيد في المهلة.'
       : 'Escalated to secondary contact after unacknowledged window.';
