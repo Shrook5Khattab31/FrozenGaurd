@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../l10n/app_strings.dart';
 import '../l10n/clamp_strings.dart';
 import '../models/clamp_models.dart';
+import '../models/ml_alert.dart';
 import '../theme/frozenguard_theme.dart';
 import 'clamp_state_widgets.dart';
 
@@ -14,6 +15,7 @@ class ClampAlertDetailScreen extends StatelessWidget {
     required this.lang,
     required this.onAcknowledge,
     required this.onDismissSevenDays,
+    this.aiDiagnosis,
     this.viewState = ScreenViewState.ready,
     this.isOffline = false,
     this.isStale = false,
@@ -24,6 +26,7 @@ class ClampAlertDetailScreen extends StatelessWidget {
   final AppLang lang;
   final VoidCallback onAcknowledge;
   final ValueChanged<String> onDismissSevenDays;
+  final MlAlert? aiDiagnosis;
   final ScreenViewState viewState;
   final bool isOffline;
   final bool isStale;
@@ -148,13 +151,23 @@ class ClampAlertDetailScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 16),
 
-                    // Evidence & Provenance Card
+                    // Evidence & Provenance Card (Rule-Based Engine R1–R10)
                     Card(
+                      key: const Key('alert_rule_observations_card'),
                       child: Padding(
                         padding: const EdgeInsets.all(16),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            Text(
+                              s.ruleBasedObservationsHeader,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: FrozenGuardTheme.brand,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
                             Text(
                               s.evidenceHeader,
                               style: const TextStyle(
@@ -228,6 +241,57 @@ class ClampAlertDetailScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 16),
+
+                    if (aiDiagnosis != null) ...[
+                      Card(
+                        key: const Key('alert_ai_diagnosis_card'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                s.aiModelDiagnosisHeader,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                s.suspectedModelPredictionBadge,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: FrozenGuardTheme.amber,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                AppStrings(lang).modelFaultLabel(aiDiagnosis!),
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                AppStrings(lang).modelScoresText(
+                                  aiDiagnosis!.partScore,
+                                  aiDiagnosis!.codeScore,
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: FrozenGuardTheme.subInk,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
 
                     // Recommended Action Card
                     Card(

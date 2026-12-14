@@ -5,8 +5,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../models/clamp_models.dart';
 
-/// Offloads single-clamp feature extraction and R1-R9 evaluation to a background
-/// Dart Isolate on native platforms (falling back cleanly on Web JS).
+/// Offloads 1-minute ESP32 feature extraction to a background Dart Isolate on
+/// native platforms (falling back cleanly on Web JS).
 class ClampAnalysisWorker {
   const ClampAnalysisWorker._();
 
@@ -35,6 +35,13 @@ class ClampAnalysisWorker {
     );
     return ExtractedClampFeatures.fromJson(resultMap);
   }
+}
+
+double? _effectiveRoomTemp(ClampSample s) {
+  if (s.roomTempC != null) return s.roomTempC;
+  // In the confirmed single-temp hardware schema, ambient_temp_c reports room temperature.
+  if (s.ambientTempC != null && s.ambientTempC! <= 10.0) return s.ambientTempC;
+  return null;
 }
 
 /// Top-level pure Dart isolate entry point (zero Flutter UI bindings).
@@ -66,39 +73,124 @@ Map<String, dynamic> _computeFeaturesEntryPoint(Map<String, dynamic> payload) {
     final dt = (samples[i].timestampMs - samples[i - 1].timestampMs) ~/ 1000;
     if (dt > 0) intervals.add(dt);
   }
-  final effectiveStepSec = intervals.isEmpty
-      ? config.samplingIntervalSec
-      : _medianInt(intervals);
-  final expectedCount = math.max(1, spanSeconds ~/ math.max(1, effectiveStepSec));
-  final coveragePct = ((samples.length / expectedCount) * 100.0).clamp(0.0, 100.0);
+  final effectiveStepSec =
+      intervals.isEmpty ? config.samplingIntervalSec : _medianInt(intervals);
+  final expectedCount =
+      math.max(1, spanSeconds ~/ math.max(1, effectiveStepSec));
+  final coveragePct = ((samples.length / expectedCount) * 100.0).clamp(
+    0.0,
+    100.0,
+  );
 
-  // Stuck / flatline detector over recent 30 samples
+  final lastSample = samples.last;
+  PowerFactorSource? latestPfSource;
+  double? latestFanRpm;
+  double? latestVibrationG;
+  double? latestPowerW;
+  double? latestAmbientC;
+  double? latestRoomC;
+  var hasDemandSignal = false;
+
+  for (final s in samples.reversed) {
+    latestPfSource ??= s.powerFactorSource;
+    latestFanRpm ??= s.fanRpm;
+    latestVibrationG ??= s.vibrationG;
+    latestPowerW ??= s.powerW;
+    latestAmbientC ??= s.ambientTempC;
+    latestRoomC ??= _effectiveRoomTemp(s);
+    if (s.coolingDemanded != null) hasDemandSignal = true;
+  }
+
+  final validPowerSamples = samples.where((s) => s.powerW != null).toList();
+  final hasPowerData = validPowerSamples.isNotEmpty;
+
+  // Strict missing-data guardrail: if power_w is absent across the window,
+  // never synthesize healthy steady power or duty defaults.
+  if (!hasPowerData) {
+    final emptyBaseline = existingBaseline ??
+        ClampBaseline(
+          steadyPowerW: 0,
+          powerBandHalfWidthW: 0,
+          nightSteadyPowerW: 0,
+          dutyCycleFraction: 0,
+          meanRunMinutes: 0,
+          pullDownMinutes: 0,
+          startsPerHour: 0,
+          fanOnlyPowerW: 0,
+          defrostCountPerDay: 0,
+          meanDefrostMinutes: 0,
+          referenceAmbientC: latestAmbientC ?? 28.0,
+          learnedDays: 0,
+        );
+    return ExtractedClampFeatures(
+      computedAtMs: nowMs,
+      lastSampleAtMs: lastTs,
+      observedSpanDays: double.parse(observedSpanDays.toStringAsFixed(2)),
+      dataCoveragePct: double.parse(coveragePct.toStringAsFixed(1)),
+      isFlatlined: false,
+      hasPowerData: false,
+      latestPowerW: null,
+      steadyPowerAmbientNormW: 0,
+      nightBaselinePowerW: 0,
+      fanIdlePowerW: 0,
+      dutyCycle24h: 0,
+      startsPerHourLastHour: 0,
+      startsPerHour24hMean: 0,
+      meanRunMinutes: 0,
+      minRunMinutesObserved: 0,
+      minOffSecondsObserved: 0,
+      pullDownMinutes: 0,
+      recentStepPowerDeltaPct: 0,
+      dutyCreepMonotonicDays: 0,
+      missedOrTruncatedDefrosts24h: 0,
+      zeroCurrentDuringDemandMinutes: 0,
+      rapidTripCount: 0,
+      sensorContradictionMinutes: 0,
+      matchedLoadPf: lastSample.powerFactor,
+      powerFactorSource: latestPfSource,
+      inrushRatio: null,
+      inrushMeasurable: false,
+      currentRoomTempC: latestRoomC,
+      currentAmbientTempC: lastSample.ambientTempC ?? latestAmbientC,
+      latestFanRpm: lastSample.fanRpm ?? latestFanRpm,
+      latestVibrationG: lastSample.vibrationG ?? latestVibrationG,
+      hasCoolingDemandSignal: hasDemandSignal,
+      roomTempStable: false,
+      baseline: emptyBaseline,
+      defrostStrip: const [],
+      trendPoints: const [],
+    ).toJson();
+  }
+
+  // Stuck / flatline detector over recent 25 valid power samples
   var isFlatlined = false;
-  if (samples.length >= 25) {
-    final recent = samples.sublist(samples.length - 25);
-    final p0 = recent.first.powerW;
-    if (p0 > 0 && recent.every((s) => (s.powerW - p0).abs() < 0.01)) {
+  if (validPowerSamples.length >= 25) {
+    final recent = validPowerSamples.sublist(validPowerSamples.length - 25);
+    final p0 = recent.first.powerW!;
+    if (p0 > 0 && recent.every((s) => (s.powerW! - p0).abs() < 0.01)) {
       isFlatlined = true;
     }
   }
 
-  // Split early baseline window (first minBaselineDays or first 60% of series) vs recent 24h
+  // Split early baseline window (first minBaselineDays or early portion) vs recent 24h
   final recent24hCutoff = lastTs - (24 * 3600 * 1000);
   final baselineCutoff = firstTs + (config.minBaselineDays * 86400 * 1000);
-  final baselineSamples = samples
+  final baselineSamples = validPowerSamples
       .where((s) => s.timestampMs <= math.min(baselineCutoff, recent24hCutoff))
       .toList();
   final effectiveBaselinePool = baselineSamples.length >= 20
       ? baselineSamples
-      : samples.sublist(0, math.max(1, (samples.length * 0.5).floor()));
+      : validPowerSamples.sublist(
+          0,
+          math.max(1, (validPowerSamples.length * 0.5).floor()),
+        );
 
-  final recent24hSamples = samples
+  final recent24hSamples = validPowerSamples
       .where((s) => s.timestampMs >= recent24hCutoff)
       .toList();
   final activeWindow =
-      recent24hSamples.length >= 6 ? recent24hSamples : samples;
+      recent24hSamples.length >= 6 ? recent24hSamples : validPowerSamples;
 
-  // Learn or reuse baseline
   final baseline = existingBaseline ??
       _buildBaselineFromPool(
         effectiveBaselinePool,
@@ -111,40 +203,45 @@ Map<String, dynamic> _computeFeaturesEntryPoint(Map<String, dynamic> payload) {
   final nightPowers = <double>[];
   final fanIdlePowers = <double>[];
   final matchedPfs = <double>[];
+  final allObservedPfs = <double>[];
   final inrushRatios = <double>[];
 
   for (final s in activeWindow) {
-    final isCompressorOn = s.powerW >= config.compressorOnThresholdWatts;
+    final pw = s.powerW!;
+    if (config.hasPowerFactor && s.powerFactor != null) {
+      allObservedPfs.add(s.powerFactor!);
+    }
+    final isCompressorOn = pw >= config.compressorOnThresholdWatts;
     if (isCompressorOn) {
-      // Exclude extreme post-defrost recovery spikes (> 1.13x baseline) when estimating steady power
-      final ambFactor = (config.hasAmbientTempSensor && s.ambientTempC != null)
+      final ambFactor =
+          (config.hasAmbientTempSensor &&
+              s.ambientTempC != null &&
+              s.ambientTempC! > 10.0)
           ? (1.0 + ((s.ambientTempC! - baseline.referenceAmbientC) * 0.012))
           : 1.0;
-      final normW = s.powerW / math.max(0.7, ambFactor);
+      final normW = pw / math.max(0.7, ambFactor);
       steadyPowersNorm.add(normW);
 
       final localHour = s.timestamp.hour;
       if (localHour >= 0 && localHour < 5) {
-        nightPowers.add(s.powerW);
+        nightPowers.add(pw);
       }
 
       if (config.hasPowerFactor &&
           s.powerFactor != null &&
-          s.powerFactor! > 0.1 &&
-          s.powerFactor! <= 1.0 &&
-          (normW - baseline.steadyPowerW).abs() <= baseline.steadyPowerW * 0.18) {
+          (normW - baseline.steadyPowerW).abs() <=
+              baseline.steadyPowerW * 0.18) {
         matchedPfs.add(s.powerFactor!);
       }
 
-      if (s.peakInrushW != null && s.powerW > 0) {
-        inrushRatios.add(s.peakInrushW! / s.powerW);
+      if (s.peakInrushW != null && pw > 0) {
+        inrushRatios.add(s.peakInrushW! / pw);
       }
-    } else if (s.powerW >= config.standbyCutoffWatts) {
-      fanIdlePowers.add(s.powerW);
+    } else if (pw >= config.standbyCutoffWatts) {
+      fanIdlePowers.add(pw);
     }
   }
 
-  // Use lower-median steady power (45th percentile) to exclude short post-defrost recovery boosts
   final steadyPowerNormW = steadyPowersNorm.isEmpty
       ? 0.0
       : _percentile(steadyPowersNorm, 0.45);
@@ -153,7 +250,7 @@ Map<String, dynamic> _computeFeaturesEntryPoint(Map<String, dynamic> payload) {
       : _medianDouble(nightPowers);
   final fanIdleW = fanIdlePowers.isEmpty ? 0.0 : _medianDouble(fanIdlePowers);
 
-  // 3. Cycle segmentation: duty cycle, starts/hr, run time, off time, pull-down
+  // 3. Cycle segmentation (honors ESP32 internal high-rate start/run counters when present)
   final cycleStats = _analyzeCycles(activeWindow, config, lastTs);
 
   // 4. Abrupt step change check (last 4h vs preceding 16h)
@@ -163,18 +260,18 @@ Map<String, dynamic> _computeFeaturesEntryPoint(Map<String, dynamic> payload) {
       .where(
         (s) =>
             s.timestampMs >= stepCutoff &&
-            s.powerW >= config.compressorOnThresholdWatts,
+            s.powerW! >= config.compressorOnThresholdWatts,
       )
-      .map((s) => s.powerW)
+      .map((s) => s.powerW!)
       .toList();
   final prev16hOn = activeWindow
       .where(
         (s) =>
             s.timestampMs >= prevCutoff &&
             s.timestampMs < stepCutoff &&
-            s.powerW >= config.compressorOnThresholdWatts,
+            s.powerW! >= config.compressorOnThresholdWatts,
       )
-      .map((s) => s.powerW)
+      .map((s) => s.powerW!)
       .toList();
   double stepDeltaPct = 0.0;
   if (last4hOn.length >= 4 && prev16hOn.length >= 6) {
@@ -185,11 +282,11 @@ Map<String, dynamic> _computeFeaturesEntryPoint(Map<String, dynamic> payload) {
     }
   }
 
-  // 5. Defrost signature strip over last 24h (expected every expectedDefrostIntervalHours)
+  // 5. Defrost signature strip over last 24h
   final defrostResult = _analyzeDefrostSignatures(activeWindow, config, lastTs);
 
   // 6. Daily trend points & monotonic duty creep across days
-  final dailyTrends = _buildDailyTrends(samples, config, baseline);
+  final dailyTrends = _buildDailyTrends(validPowerSamples, config, baseline);
   var monotonicCreepDays = 0;
   if (dailyTrends.length >= 3) {
     for (var i = 1; i < dailyTrends.length; i++) {
@@ -203,7 +300,9 @@ Map<String, dynamic> _computeFeaturesEntryPoint(Map<String, dynamic> payload) {
 
   // 7. Zero current during cooling demand & rapid trip detection (R7) + Sensor contradiction (R9)
   final tailCutoff = lastTs - (90 * 60 * 1000);
-  final tailSamples = samples.where((s) => s.timestampMs >= tailCutoff).toList();
+  final tailSamples = validPowerSamples
+      .where((s) => s.timestampMs >= tailCutoff)
+      .toList();
   double zeroCurrentDemandMin = 0.0;
   var rapidTrips = 0;
   double contradictionMin = 0.0;
@@ -211,54 +310,60 @@ Map<String, dynamic> _computeFeaturesEntryPoint(Map<String, dynamic> payload) {
   for (var i = 1; i < tailSamples.length; i++) {
     final prev = tailSamples[i - 1];
     final curr = tailSamples[i];
-    final dtMin = math.max(0.0, (curr.timestampMs - prev.timestampMs) / 60000.0);
+    final dtMin = math.max(
+      0.0,
+      (curr.timestampMs - prev.timestampMs) / 60000.0,
+    );
     if (dtMin > 20) continue;
 
-    final isCompressorOff = curr.powerW < config.compressorOnThresholdWatts;
+    final currPw = curr.powerW!;
+    final prevPw = prev.powerW!;
+    final currRoom = _effectiveRoomTemp(curr);
+    final prevRoom = _effectiveRoomTemp(prev);
+
+    final isCompressorOff = currPw < config.compressorOnThresholdWatts;
     final roomWarm = config.hasRoomTempSensor &&
-        curr.roomTempC != null &&
-        curr.roomTempC! > (config.storageAnchorC + 1.8);
+        currRoom != null &&
+        currRoom > (config.storageAnchorC + 1.8);
     final demanded = (curr.coolingDemanded ?? false) || roomWarm;
 
     if (isCompressorOff && demanded) {
       zeroCurrentDemandMin += dtMin;
     }
 
-    // Brief spike followed immediately by 0 W = trip attempt
-    if (prev.powerW >= config.compressorOnThresholdWatts &&
-        curr.powerW < config.standbyCutoffWatts &&
+    if (prevPw >= config.compressorOnThresholdWatts &&
+        currPw < config.standbyCutoffWatts &&
         demanded &&
         dtMin <= 2.0) {
       rapidTrips += 1;
     }
 
-    // Contradiction: compressor at 0 W while room cools deeper below anchor, or invalid PF > 1.02
     final invalidPf = curr.powerFactor != null &&
         (curr.powerFactor! > 1.02 || curr.powerFactor! < 0.0);
-    final coolingWithoutPower = curr.powerW < 20.0 &&
-        prev.roomTempC != null &&
-        curr.roomTempC != null &&
-        (curr.roomTempC! < prev.roomTempC! - 0.12) &&
-        curr.roomTempC! < config.storageAnchorC;
+    final coolingWithoutPower = currPw < 20.0 &&
+        prevRoom != null &&
+        currRoom != null &&
+        (currRoom < prevRoom - 0.12) &&
+        currRoom < config.storageAnchorC;
     if (invalidPf || coolingWithoutPower) {
       contradictionMin += dtMin;
     }
   }
 
-  // Room stability over active 24h window
   var roomStable = true;
   final roomTemps = activeWindow
-      .where((s) => s.roomTempC != null)
-      .map((s) => s.roomTempC!)
+      .map(_effectiveRoomTemp)
+      .whereType<double>()
       .toList();
   if (roomTemps.length >= 6) {
     final medianRoom = _medianDouble(roomTemps);
     roomStable = (medianRoom - config.storageAnchorC).abs() <= 2.2;
   }
 
-  final lastSample = samples.last;
   final inrushMeasurable =
       inrushRatios.isNotEmpty || config.samplingIntervalSec <= 2;
+
+  final chosenPfList = matchedPfs.isNotEmpty ? matchedPfs : allObservedPfs;
 
   final features = ExtractedClampFeatures(
     computedAtMs: nowMs,
@@ -266,39 +371,53 @@ Map<String, dynamic> _computeFeaturesEntryPoint(Map<String, dynamic> payload) {
     observedSpanDays: double.parse(observedSpanDays.toStringAsFixed(2)),
     dataCoveragePct: double.parse(coveragePct.toStringAsFixed(1)),
     isFlatlined: isFlatlined,
+    hasPowerData: true,
+    latestPowerW: lastSample.powerW ?? latestPowerW,
     steadyPowerAmbientNormW: double.parse(steadyPowerNormW.toStringAsFixed(1)),
     nightBaselinePowerW: double.parse(nightPowerW.toStringAsFixed(1)),
     fanIdlePowerW: double.parse(fanIdleW.toStringAsFixed(1)),
     dutyCycle24h: double.parse(cycleStats.dutyFraction.toStringAsFixed(3)),
-    startsPerHourLastHour:
-        double.parse(cycleStats.startsLastHour.toStringAsFixed(1)),
-    startsPerHour24hMean:
-        double.parse(cycleStats.starts24hMean.toStringAsFixed(1)),
+    startsPerHourLastHour: double.parse(
+      cycleStats.startsLastHour.toStringAsFixed(1),
+    ),
+    startsPerHour24hMean: double.parse(
+      cycleStats.starts24hMean.toStringAsFixed(1),
+    ),
     meanRunMinutes: double.parse(cycleStats.meanRunMinutes.toStringAsFixed(1)),
-    minRunMinutesObserved:
-        double.parse(cycleStats.minRunMinutes.toStringAsFixed(2)),
-    minOffSecondsObserved:
-        double.parse(cycleStats.minOffSeconds.toStringAsFixed(1)),
-    pullDownMinutes:
-        double.parse(cycleStats.pullDownMinutes.toStringAsFixed(1)),
-    recentStepPowerDeltaPct:
-        double.parse(stepDeltaPct.toStringAsFixed(1)),
+    minRunMinutesObserved: double.parse(
+      cycleStats.minRunMinutes.toStringAsFixed(2),
+    ),
+    minOffSecondsObserved: double.parse(
+      cycleStats.minOffSeconds.toStringAsFixed(1),
+    ),
+    pullDownMinutes: double.parse(
+      cycleStats.pullDownMinutes.toStringAsFixed(1),
+    ),
+    recentStepPowerDeltaPct: double.parse(stepDeltaPct.toStringAsFixed(1)),
     dutyCreepMonotonicDays: monotonicCreepDays,
     missedOrTruncatedDefrosts24h: defrostResult.missedOrTruncatedCount,
-    zeroCurrentDuringDemandMinutes:
-        double.parse(zeroCurrentDemandMin.toStringAsFixed(1)),
+    zeroCurrentDuringDemandMinutes: double.parse(
+      zeroCurrentDemandMin.toStringAsFixed(1),
+    ),
     rapidTripCount: rapidTrips,
-    sensorContradictionMinutes:
-        double.parse(contradictionMin.toStringAsFixed(1)),
-    matchedLoadPf: matchedPfs.isEmpty
+    sensorContradictionMinutes: double.parse(
+      contradictionMin.toStringAsFixed(1),
+    ),
+    matchedLoadPf: chosenPfList.isEmpty
         ? null
-        : double.parse(_medianDouble(matchedPfs).toStringAsFixed(3)),
+        : double.parse(_medianDouble(chosenPfList).toStringAsFixed(3)),
+    powerFactorSource: lastSample.powerFactorSource ??
+        latestPfSource ??
+        (chosenPfList.isNotEmpty ? config.defaultPowerFactorSource : null),
     inrushRatio: inrushRatios.isEmpty
         ? null
         : double.parse(_medianDouble(inrushRatios).toStringAsFixed(2)),
     inrushMeasurable: inrushMeasurable,
-    currentRoomTempC: lastSample.roomTempC,
+    currentRoomTempC: _effectiveRoomTemp(lastSample) ?? latestRoomC,
     currentAmbientTempC: lastSample.ambientTempC,
+    latestFanRpm: lastSample.fanRpm ?? latestFanRpm,
+    latestVibrationG: lastSample.vibrationG ?? latestVibrationG,
+    hasCoolingDemandSignal: hasDemandSignal,
     roomTempStable: roomStable,
     baseline: baseline,
     defrostStrip: defrostResult.slots,
@@ -314,7 +433,7 @@ ClampBaseline _buildBaselineFromPool(
   required double learnedDays,
 }) {
   final ambList = pool
-      .where((s) => s.ambientTempC != null)
+      .where((s) => s.ambientTempC != null && s.ambientTempC! > 10.0)
       .map((s) => s.ambientTempC!)
       .toList();
   final refAmbient = ambList.isEmpty ? 28.0 : _medianDouble(ambList);
@@ -326,24 +445,29 @@ ClampBaseline _buildBaselineFromPool(
   final inrushes = <double>[];
 
   for (final s in pool) {
-    if (s.powerW >= config.compressorOnThresholdWatts) {
-      final ambFactor = (config.hasAmbientTempSensor && s.ambientTempC != null)
+    final pw = s.powerW;
+    if (pw == null) continue;
+    if (pw >= config.compressorOnThresholdWatts) {
+      final ambFactor =
+          (config.hasAmbientTempSensor &&
+              s.ambientTempC != null &&
+              s.ambientTempC! > 10.0)
           ? (1.0 + ((s.ambientTempC! - refAmbient) * 0.012))
           : 1.0;
-      onPowers.add(s.powerW / math.max(0.7, ambFactor));
+      onPowers.add(pw / math.max(0.7, ambFactor));
       if (s.timestamp.hour >= 0 && s.timestamp.hour < 5) {
-        nightPowers.add(s.powerW);
+        nightPowers.add(pw);
       }
       if (s.powerFactor != null &&
           s.powerFactor! > 0.1 &&
           s.powerFactor! <= 1.0) {
         pfs.add(s.powerFactor!);
       }
-      if (s.peakInrushW != null && s.powerW > 0) {
-        inrushes.add(s.peakInrushW! / s.powerW);
+      if (s.peakInrushW != null && pw > 0) {
+        inrushes.add(s.peakInrushW! / pw);
       }
-    } else if (s.powerW >= config.standbyCutoffWatts) {
-      fanPowers.add(s.powerW);
+    } else if (pw >= config.standbyCutoffWatts) {
+      fanPowers.add(pw);
     }
   }
 
@@ -382,7 +506,8 @@ ClampBaseline _buildBaselineFromPool(
     inrushRatio: inrushes.isEmpty
         ? null
         : double.parse(_medianDouble(inrushes).toStringAsFixed(2)),
-    defrostCountPerDay: 24.0 / math.max(1.0, config.expectedDefrostIntervalHours),
+    defrostCountPerDay:
+        24.0 / math.max(1.0, config.expectedDefrostIntervalHours),
     meanDefrostMinutes: 22.0,
     referenceAmbientC: double.parse(refAmbient.toStringAsFixed(1)),
     learnedDays: double.parse(learnedDays.toStringAsFixed(2)),
@@ -414,7 +539,8 @@ _CycleMetrics _analyzeCycles(
   UnitClampConfig config,
   int lastTs,
 ) {
-  if (window.length < 2) {
+  final valid = window.where((s) => s.powerW != null).toList();
+  if (valid.length < 2) {
     return const _CycleMetrics(
       dutyFraction: 0.0,
       startsLastHour: 0.0,
@@ -430,27 +556,47 @@ _CycleMetrics _analyzeCycles(
   double totalWindowSec = 0;
   var starts24h = 0;
   var startsLast1h = 0;
+  var esp32Starts24h = 0;
+  var esp32StartsLast1h = 0;
+  double esp32RunSecLast1h = 0;
+  var hasEsp32Counters = false;
   final last1hCutoff = lastTs - 3600 * 1000;
 
   final runDurationsSec = <double>[];
   final offDurationsSec = <double>[];
   final recent1hRunDurationsSec = <double>[];
 
-  var inOnRun = window.first.powerW >= config.compressorOnThresholdWatts;
-  var segmentStartMs = window.first.timestampMs;
+  var inOnRun = valid.first.powerW! >= config.compressorOnThresholdWatts;
+  var segmentStartMs = valid.first.timestampMs;
 
-  for (var i = 1; i < window.length; i++) {
-    final prev = window[i - 1];
-    final curr = window[i];
-    final dtSec = math.max(0.0, (curr.timestampMs - prev.timestampMs) / 1000.0);
+  for (var i = 1; i < valid.length; i++) {
+    final prev = valid[i - 1];
+    final curr = valid[i];
+    final dtSec =
+        math.max(0.0, (curr.timestampMs - prev.timestampMs) / 1000.0);
     if (dtSec <= 1800) {
       totalWindowSec += dtSec;
-      if (prev.powerW >= config.compressorOnThresholdWatts) {
+      if (curr.esp32RunSeconds != null) {
+        hasEsp32Counters = true;
+        final clampedRun = curr.esp32RunSeconds!.clamp(0.0, dtSec);
+        totalOnSec += clampedRun;
+        if (curr.timestampMs >= last1hCutoff) {
+          esp32RunSecLast1h += clampedRun;
+        }
+      } else if (prev.powerW! >= config.compressorOnThresholdWatts) {
         totalOnSec += dtSec;
       }
     }
 
-    final nowOn = curr.powerW >= config.compressorOnThresholdWatts;
+    if (curr.esp32StartsCount != null) {
+      hasEsp32Counters = true;
+      esp32Starts24h += curr.esp32StartsCount!;
+      if (curr.timestampMs >= last1hCutoff) {
+        esp32StartsLast1h += curr.esp32StartsCount!;
+      }
+    }
+
+    final nowOn = curr.powerW! >= config.compressorOnThresholdWatts;
     if (nowOn != inOnRun) {
       final segSec =
           math.max(0.0, (curr.timestampMs - segmentStartMs) / 1000.0);
@@ -473,31 +619,46 @@ _CycleMetrics _analyzeCycles(
     }
   }
 
+  final effectiveStartsLast1h = hasEsp32Counters && esp32StartsLast1h > startsLast1h
+      ? esp32StartsLast1h
+      : startsLast1h;
+  final effectiveStarts24h = hasEsp32Counters && esp32Starts24h > starts24h
+      ? esp32Starts24h
+      : starts24h;
+
   final duty = totalWindowSec > 0
       ? (totalOnSec / totalWindowSec).clamp(0.0, 1.0)
       : 0.0;
   final hoursSpan = math.max(1.0, totalWindowSec / 3600.0);
   final meanRunMin = runDurationsSec.isEmpty
-      ? (totalOnSec / 60.0)
+      ? (effectiveStarts24h > 0
+            ? (totalOnSec / 60.0) / effectiveStarts24h
+            : (totalOnSec / 60.0))
       : (_medianDouble(runDurationsSec) / 60.0);
 
   final minRunPool = recent1hRunDurationsSec.isNotEmpty
       ? recent1hRunDurationsSec
       : runDurationsSec;
-  final minRunMin = minRunPool.isEmpty
+  var minRunMin = minRunPool.isEmpty
       ? 0.0
       : (minRunPool.reduce(math.min) / 60.0);
-  final minOffSec = offDurationsSec.isEmpty
-      ? 0.0
-      : offDurationsSec.reduce(math.min);
+  if (hasEsp32Counters && esp32StartsLast1h > 0 && esp32RunSecLast1h > 0) {
+    final esp32AvgMin = (esp32RunSecLast1h / 60.0) / esp32StartsLast1h;
+    if (minRunMin == 0.0 || esp32AvgMin < minRunMin) {
+      minRunMin = esp32AvgMin;
+    }
+  }
+
+  final minOffSec =
+      offDurationsSec.isEmpty ? 0.0 : offDurationsSec.reduce(math.min);
   final pullDownMin = runDurationsSec.isEmpty
       ? meanRunMin
       : (_percentile(runDurationsSec, 0.75) / 60.0);
 
   return _CycleMetrics(
     dutyFraction: duty,
-    startsLastHour: startsLast1h.toDouble(),
-    starts24hMean: starts24h / hoursSpan,
+    startsLastHour: effectiveStartsLast1h.toDouble(),
+    starts24hMean: effectiveStarts24h / hoursSpan,
     meanRunMinutes: meanRunMin,
     minRunMinutes: minRunMin,
     minOffSeconds: minOffSec,
@@ -520,9 +681,12 @@ _DefrostAnalysis _analyzeDefrostSignatures(
   UnitClampConfig config,
   int lastTs,
 ) {
-  final intervalMs =
-      (config.expectedDefrostIntervalHours * 3600 * 1000).round();
-  final slotCount = math.max(1, (24.0 / config.expectedDefrostIntervalHours).round());
+  final intervalMs = (config.expectedDefrostIntervalHours * 3600 * 1000)
+      .round();
+  final slotCount = math.max(
+    1,
+    (24.0 / config.expectedDefrostIntervalHours).round(),
+  );
   final slots = <DefrostSlotSummary>[];
   var anomalies = 0;
 
@@ -530,11 +694,15 @@ _DefrostAnalysis _analyzeDefrostSignatures(
     final slotEnd = lastTs - (idx * intervalMs);
     final slotStart = slotEnd - intervalMs;
     final slice = window
-        .where((s) => s.timestampMs >= slotStart && s.timestampMs <= slotEnd)
+        .where(
+          (s) =>
+              s.powerW != null &&
+              s.timestampMs >= slotStart &&
+              s.timestampMs <= slotEnd,
+        )
         .toList();
     if (slice.length < 4) continue;
 
-    // Look for low-power dip (< standbyCutoffWatts) + subsequent high-power recovery peak
     double dipMinutes = 0;
     var sawDip = false;
     var sawPeakAfterDip = false;
@@ -543,14 +711,16 @@ _DefrostAnalysis _analyzeDefrostSignatures(
     for (var i = 1; i < slice.length; i++) {
       final prev = slice[i - 1];
       final curr = slice[i];
-      final dtMin =
-          math.max(0.0, (curr.timestampMs - prev.timestampMs) / 60000.0);
-      if (curr.powerW < config.standbyCutoffWatts) {
+      final dtMin = math.max(
+        0.0,
+        (curr.timestampMs - prev.timestampMs) / 60000.0,
+      );
+      final pw = curr.powerW!;
+      if (pw < config.standbyCutoffWatts) {
         sawDip = true;
         dipTs ??= curr.timestampMs;
         dipMinutes += dtMin;
-      } else if (sawDip &&
-          curr.powerW >= config.compressorOnThresholdWatts * 2.2) {
+      } else if (sawDip && pw >= config.compressorOnThresholdWatts * 2.2) {
         sawPeakAfterDip = true;
       }
     }
@@ -601,7 +771,10 @@ List<TrendPoint> _buildDailyTrends(
     final bucketStart = bucketEnd - (86400 * 1000);
     final bucket = allSamples
         .where(
-          (s) => s.timestampMs >= bucketStart && s.timestampMs <= bucketEnd,
+          (s) =>
+              s.powerW != null &&
+              s.timestampMs >= bucketStart &&
+              s.timestampMs <= bucketEnd,
         )
         .toList();
     if (bucket.length < 4) continue;
@@ -609,13 +782,16 @@ List<TrendPoint> _buildDailyTrends(
     final onPowers = <double>[];
     final pfs = <double>[];
     for (final s in bucket) {
-      if (s.powerW >= config.compressorOnThresholdWatts) {
+      final pw = s.powerW!;
+      if (pw >= config.compressorOnThresholdWatts) {
         final ambFactor =
-            (config.hasAmbientTempSensor && s.ambientTempC != null)
-                ? (1.0 +
-                    ((s.ambientTempC! - baseline.referenceAmbientC) * 0.012))
-                : 1.0;
-        onPowers.add(s.powerW / math.max(0.7, ambFactor));
+            (config.hasAmbientTempSensor &&
+                s.ambientTempC != null &&
+                s.ambientTempC! > 10.0)
+            ? (1.0 +
+                  ((s.ambientTempC! - baseline.referenceAmbientC) * 0.012))
+            : 1.0;
+        onPowers.add(pw / math.max(0.7, ambFactor));
         if (s.powerFactor != null &&
             s.powerFactor! > 0.1 &&
             s.powerFactor! <= 1.0) {
@@ -633,8 +809,7 @@ List<TrendPoint> _buildDailyTrends(
               .toStringAsFixed(0),
         ),
         dutyPct: double.parse((cycles.dutyFraction * 100.0).toStringAsFixed(1)),
-        startsPerHour:
-            double.parse(cycles.starts24hMean.toStringAsFixed(1)),
+        startsPerHour: double.parse(cycles.starts24hMean.toStringAsFixed(1)),
         powerFactor: pfs.isEmpty
             ? null
             : double.parse(_medianDouble(pfs).toStringAsFixed(2)),

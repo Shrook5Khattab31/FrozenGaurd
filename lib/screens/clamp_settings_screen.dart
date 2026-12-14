@@ -93,6 +93,34 @@ class _ClampSettingsScreenState extends State<ClampSettingsScreen> {
                 child: ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
+                    Card(
+                      key: const Key('settings_hardware_spec_card'),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              s.hardwareCadenceHeader,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 15,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              s.hardwareCadenceSummary,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                height: 1.35,
+                                color: FrozenGuardTheme.subInk,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
                     Text(
                       s.sourcedLimitsHeader,
                       style: const TextStyle(

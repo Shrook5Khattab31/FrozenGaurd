@@ -72,20 +72,19 @@ class OfflineFirstClampStore implements ClampStoreGateway {
 
   final FirebaseFirestore? _firestore;
   final bool enableCloudSync;
-  static const int maxBufferedSamplesPerUnit = 5000;
+  static const int maxBufferedSamplesPerUnit = 6000;
   static const int localSchemaVersion = 2;
 
-  /// Keeps the last 3 h at full resolution and one sample per 2 minutes before
-  /// that, for 5 days. A plain "last N samples" buffer covers only hours of a
-  /// 10 s stream, so a multi-day baseline could never be learned from it.
+  /// Keeps the last 3 h at full 1-minute resolution and one sample per 5 minutes
+  /// before that for 15 days so the 14-day healthy baseline window is retained.
   static List<ClampSample> compactSamples(List<ClampSample> samples) {
     if (samples.isEmpty) return const [];
     final sorted = List<ClampSample>.of(samples)
       ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
     final newest = sorted.last.timestampMs;
     final fullFrom = newest - const Duration(hours: 3).inMilliseconds;
-    final keepFrom = newest - const Duration(days: 5).inMilliseconds;
-    final bucketMs = const Duration(minutes: 2).inMilliseconds;
+    final keepFrom = newest - const Duration(days: 15).inMilliseconds;
+    final bucketMs = const Duration(minutes: 5).inMilliseconds;
     final out = <ClampSample>[];
     int? lastBucket;
     for (final s in sorted) {
@@ -542,6 +541,8 @@ class OfflineFirstClampStore implements ClampStoreGateway {
             'config': u.config.toJson(),
             'healthState': u.healthState.name,
             if (u.features != null) 'features': u.features!.toJson(),
+            if (u.ruleGates.isNotEmpty)
+              'ruleGates': u.ruleGates.map((g) => g.toJson()).toList(),
             'isStale': u.isStale,
           },
         )
@@ -565,6 +566,12 @@ class OfflineFirstClampStore implements ClampStoreGateway {
                   Map<String, dynamic>.from(m['features'] as Map),
                 )
               : null,
+          ruleGates: (m['ruleGates'] as List<dynamic>? ?? const [])
+              .map(
+                (e) =>
+                    RuleGateStatus.fromJson(Map<String, dynamic>.from(e as Map)),
+              )
+              .toList(),
           isStale: m['isStale'] as bool? ?? false,
         );
       }).toList();

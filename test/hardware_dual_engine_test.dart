@@ -302,14 +302,20 @@ void main() {
 
       // 1. Both complementary engine sections are rendered distinctly
       expect(find.byKey(const Key('ai_engine_diagnosis_card')), findsOneWidget);
-      expect(find.byKey(const Key('rule_engine_observations_card')), findsOneWidget);
       expect(find.text('Suspected Fault (Model Prediction)'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('rule_engine_observations_card')),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.byKey(const Key('rule_engine_observations_card')), findsOneWidget);
       expect(find.textContaining('R3: Disabled – circuit unverified'), findsOneWidget);
       expect(find.textContaining('R9: Enabled'), findsOneWidget);
 
       // 2. Scroll down to telemetry tiles: PF source badge shows "Estimated" and missing optional sensors show "Unavailable"
       await tester.scrollUntilVisible(
-        find.byKey(const Key('sensor_vibration')),
+        find.byKey(const Key('sensor_door')),
         200,
         scrollable: find.byType(Scrollable).first,
       );
@@ -331,9 +337,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.drag(find.byType(ListView).first, const Offset(0, 800));
+      await tester.pumpAndSettle();
       expect(find.text('عطل محتمل (تنبؤ الموديل)'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.byKey(const Key('sensor_vibration')),
+        find.byKey(const Key('sensor_door')),
         200,
         scrollable: find.byType(Scrollable).first,
       );
@@ -352,10 +360,12 @@ void main() {
         referenceNow: refNow,
         pfSource: PowerFactorSource.measured,
       );
-      final features = await ClampAnalysisWorker.extractFeaturesOffIsolate(
-        samples: samples,
-        config: config,
-        now: refNow,
+      final features = await tester.runAsync(
+        () => ClampAnalysisWorker.extractFeaturesOffIsolate(
+          samples: samples,
+          config: config,
+          now: refNow,
+        ),
       );
       final eval = FaultDetectionEngine.evaluate(
         config: config,

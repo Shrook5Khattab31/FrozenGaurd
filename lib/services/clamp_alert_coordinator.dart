@@ -284,6 +284,7 @@ class ClampAlertCoordinator extends ChangeNotifier {
     final updatedUnit = unit.copyWith(
       healthState: result.healthState,
       features: features,
+      ruleGates: result.ruleGates,
       isStale: result.isStale,
     );
     _units[unitId] = updatedUnit;

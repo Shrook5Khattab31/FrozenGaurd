@@ -91,7 +91,7 @@ class FirestoreDatabaseService implements FrozenGuardDatabaseGateway {
           'deviceId': fridge.prediction.deviceId,
           'fridgeTitleEn': fridge.titleEn,
           'fridgeTitleAr': fridge.titleAr,
-          'faultType': fridge.prediction.faultType,
+          'faultType': fridge.prediction.faultType ?? 'Unavailable',
           'timeToAction': fridge.prediction.timeToAction,
           'stockAtRiskEgp': fridge.prediction.stockAtRiskEgp,
           'kind': fridge.prediction.isCritical ? 'critical' : 'warning',
@@ -135,7 +135,7 @@ class FirestoreDatabaseService implements FrozenGuardDatabaseGateway {
       'deviceId': alert.deviceId,
       'fridgeTitleEn': alert.fridgeTitleEn,
       'fridgeTitleAr': alert.fridgeTitleAr,
-      'faultType': alert.faultType,
+      'faultType': alert.faultType ?? 'Unavailable',
       'timeToAction': alert.timeToAction,
       'stockAtRiskEgp': alert.stockAtRiskEgp,
       'kind': _alertKindToString(alert.kind),
@@ -199,14 +199,16 @@ class FirestoreDatabaseService implements FrozenGuardDatabaseGateway {
       'online': p.online,
       'healthScore': p.healthScore.clamp(0, 100),
       'severity': validSeverity,
-      'faultType': p.faultType,
+      'faultType': p.faultType ?? 'Unavailable',
       'confidence': p.confidence,
       'stockAtRiskEgp': p.stockAtRiskEgp,
       'wastedEgpMonthly': p.wastedEgpMonthly,
       'timeToAction': p.timeToAction,
       'stockGuidance': p.stockGuidance,
       'maintenanceGuidance': p.maintenanceGuidance,
-      'telemetry': p.telemetry.toJson(),
+      'telemetry': p.telemetry.toFirestoreLegacyMap(
+        fallbackTempC: fridge.nominalTempC,
+      ),
       'updatedAt': FieldValue.serverTimestamp(),
     };
   }
@@ -225,8 +227,8 @@ class FirestoreDatabaseService implements FrozenGuardDatabaseGateway {
       unitId: unitId,
       titleEn: d['titleEn'] as String? ?? 'Fridge',
       titleAr: d['titleAr'] as String? ?? 'ثلاجة',
-      goodsEn: d['goodsEn'] as String? ?? 'Cold Storage',
-      goodsAr: d['goodsAr'] as String? ?? 'تبريد',
+      goodsEn: d['goodsEn'] as String? ?? 'Frozen Produce',
+      goodsAr: d['goodsAr'] as String? ?? 'خضار وفواكه مجمدة',
       icon: _iconForUnit(unitId),
       nominalTempC: (d['nominalTempC'] as num?)?.toDouble() ?? -18.0,
       nominalAmps: (d['nominalAmps'] as num?)?.toDouble() ?? 12.0,
@@ -235,10 +237,12 @@ class FirestoreDatabaseService implements FrozenGuardDatabaseGateway {
         unitId: unitId,
         deviceId: d['deviceId'] as String? ?? 'FG-01',
         online: d['online'] as bool? ?? true,
-        healthScore: ((d['healthScore'] as num?)?.round() ?? 100).clamp(0, 100),
-        severity: d['severity'] as String? ?? 'healthy',
-        faultType: d['faultType'] as String? ?? 'Healthy',
-        confidence: (d['confidence'] as num?)?.toDouble() ?? 1.0,
+        healthScore: d['healthScore'] is num
+            ? (d['healthScore'] as num).round().clamp(0, 100)
+            : null,
+        severity: d['severity'] as String? ?? 'unknown',
+        faultType: d['faultType'] as String?,
+        confidence: (d['confidence'] as num?)?.toDouble(),
         stockAtRiskEgp: (d['stockAtRiskEgp'] as num?)?.round() ?? 0,
         wastedEgpMonthly: (d['wastedEgpMonthly'] as num?)?.round() ?? 0,
         timeToAction: d['timeToAction'] as String? ?? '',
@@ -296,9 +300,9 @@ class FirestoreDatabaseService implements FrozenGuardDatabaseGateway {
   static IconData _iconForUnit(String unitId) {
     switch (unitId) {
       case 'fridge_02':
-        return Icons.egg_alt_outlined;
+        return Icons.eco_outlined;
       case 'fridge_03':
-        return Icons.medication_outlined;
+        return Icons.spa_outlined;
       case 'fridge_04':
         return Icons.kitchen_rounded;
       default:

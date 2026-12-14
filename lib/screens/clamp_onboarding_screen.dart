@@ -157,8 +157,8 @@ class _ClampOnboardingScreenState extends State<ClampOnboardingScreen> {
                             if (hasPulse) ...[
                               const SizedBox(height: 10),
                               Text(
-                                '${sample.powerW.toStringAsFixed(0)} W'
-                                '${sample.powerFactor != null ? ' • PF ${sample.powerFactor!.toStringAsFixed(2)}' : ''}',
+                                '${sample.powerW != null ? '${sample.powerW!.toStringAsFixed(0)} W' : s.unavailableLabel}'
+                                '${sample.powerFactor != null ? ' • PF ${sample.powerFactor!.toStringAsFixed(2)} (${s.powerFactorSourceBadge(sample.powerFactorSource)})' : ''}',
                                 style: const TextStyle(
                                   fontSize: 20,
                                   fontWeight: FontWeight.w900,
@@ -214,13 +214,18 @@ class _ClampOnboardingScreenState extends State<ClampOnboardingScreen> {
                                 children: [
                                   RadioListTile<MeteredLoadScope>(
                                     contentPadding: EdgeInsets.zero,
-                                    value: MeteredLoadScope.wholeFeed,
-                                    title: Text(s.wholeFeedOption),
+                                    value: MeteredLoadScope.unverified,
+                                    title: Text(s.unverifiedCircuitOption),
                                   ),
                                   RadioListTile<MeteredLoadScope>(
                                     contentPadding: EdgeInsets.zero,
                                     value: MeteredLoadScope.compressorOnly,
                                     title: Text(s.compressorOnlyOption),
+                                  ),
+                                  RadioListTile<MeteredLoadScope>(
+                                    contentPadding: EdgeInsets.zero,
+                                    value: MeteredLoadScope.wholeFeed,
+                                    title: Text(s.wholeFeedOption),
                                   ),
                                 ],
                               ),

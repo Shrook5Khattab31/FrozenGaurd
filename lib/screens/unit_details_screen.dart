@@ -2,7 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../l10n/app_strings.dart';
+import '../models/clamp_models.dart';
 import '../models/cold_room.dart';
+import '../services/fault_detection_engine.dart';
 import '../theme/frozenguard_theme.dart';
 
 class UnitDetailsScreen extends StatelessWidget {
@@ -35,6 +37,9 @@ class UnitDetailsScreen extends StatelessWidget {
           final p = fridge.prediction;
           final colors = FrozenGuardTheme.colorsFor(p.level);
           final canMarkDone = p.needsMaintenanceReset;
+          final ruleGates = FaultDetectionEngine.evaluateTelemetryGates(
+            p.telemetry,
+          );
 
           return Scaffold(
             appBar: AppBar(
@@ -94,18 +99,38 @@ class UnitDetailsScreen extends StatelessWidget {
                   ),
                 ],
 
+                const SizedBox(height: 14),
+
+                // Dual-Engine Backend Architecture Info Card
+                _DualEngineMetadataStrip(strings: s),
+
+                const SizedBox(height: 14),
+
+                // Engine 1: AI Model Diagnosis (XGBoost Stage 1 & Stage 2)
+                _AiDiagnosisCard(prediction: p, colors: colors, strings: s),
+
+                const SizedBox(height: 14),
+
+                // Engine 2: Rule-Based Engine Observations & Rule Gating (R1–R10)
+                _RuleBasedObservationsCard(
+                  prediction: p,
+                  ruleGates: ruleGates,
+                  strings: s,
+                ),
+
                 const SizedBox(height: 16),
 
                 // 2. Two clear financial highlight pills: Inventory at Risk & Wasted Electricity
                 _FinancialPillsRow(
                   stockAtRiskEgp: p.stockAtRiskEgp,
                   wastedEgpMonthly: p.wastedEgpMonthly,
+                  incompleteData: p.incompleteData,
                   strings: s,
                 ),
 
                 const SizedBox(height: 18),
 
-                // 3. 2-Part Loss-Prevention Guidance Box (Step 1 Protect Stock, Step 2 Fix Machine)
+                // 3. 2-Part Loss-Prevention Guidance Box (Step 1 Protect Stock, Step 2 Verify Component)
                 _LossPreventionGuidanceBox(
                   prediction: p,
                   colors: colors,
@@ -124,7 +149,7 @@ class UnitDetailsScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
 
-                // 4. Four clean sensor tiles with icons
+                // 4. Confirmed Hardware Telemetry Tiles (strict null -> Unavailable)
                 _SensorTilesGrid(fridge: fridge, strings: s),
               ],
             ),
@@ -172,6 +197,326 @@ class UnitDetailsScreen extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class _DualEngineMetadataStrip extends StatelessWidget {
+  const _DualEngineMetadataStrip({required this.strings});
+
+  final AppStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('dual_engine_metadata_strip'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0F9FF),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFBAE6FD)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.cloud_sync_rounded,
+            size: 20,
+            color: Color(0xFF0369A1),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  strings.dualEngineBannerTitle,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0C4A6E),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  strings.dualEngineCadenceSubtitle,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: FrozenGuardTheme.subInk,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AiDiagnosisCard extends StatelessWidget {
+  const _AiDiagnosisCard({
+    required this.prediction,
+    required this.colors,
+    required this.strings,
+  });
+
+  final FridgePrediction prediction;
+  final StatusColors colors;
+  final AppStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    final alert = prediction.mlAlert;
+    final isNormal = alert != null
+        ? alert.isNormalPrediction
+        : (prediction.level == HealthLevel.healthy &&
+            !prediction.incompleteData);
+
+    final stage1Value = alert != null
+        ? '${strings.formatPercentScore(alert.partScore)} • ${strings.formatLeadHours(alert.leadHours)}'
+        : (prediction.incompleteData
+              ? strings.unavailableLabel
+              : strings.actWindowText(prediction));
+
+    final stage2Value = alert != null
+        ? (alert.incompleteData
+              ? strings.unavailableLabel
+              : '${strings.modelFaultLabel(alert)} (${strings.formatPercentScore(alert.codeScore)})')
+        : (prediction.incompleteData
+              ? strings.unavailableLabel
+              : '${strings.faultLabelFromRaw(prediction.faultType)} (${strings.formatPercentScore(prediction.rawConfidence)})');
+
+    return Card(
+      key: const Key('ai_engine_diagnosis_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 19, color: colors.main),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    strings.aiDiagnosisSectionTitle,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w800,
+                      color: FrozenGuardTheme.ink,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (!isNormal) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: const Key('suspected_fault_framing_badge'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.softBg,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: colors.border),
+                ),
+                child: Text(
+                  strings.suspectedFaultFramingBadge,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: colors.darkText,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            _EngineKeyValueRow(
+              label: strings.stage1EarlyWarningLabel,
+              value: stage1Value,
+            ),
+            const Divider(height: 16),
+            _EngineKeyValueRow(
+              label: strings.stage2ClassificationLabel,
+              value: stage2Value,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RuleBasedObservationsCard extends StatelessWidget {
+  const _RuleBasedObservationsCard({
+    required this.prediction,
+    required this.ruleGates,
+    required this.strings,
+  });
+
+  final FridgePrediction prediction;
+  final List<RuleGateStatus> ruleGates;
+  final AppStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeCodes = prediction.ruleObservations;
+
+    return Card(
+      key: const Key('rule_engine_observations_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.rule_rounded,
+                  size: 19,
+                  color: FrozenGuardTheme.brand,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    strings.ruleObservationsSectionTitle,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w800,
+                      color: FrozenGuardTheme.ink,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (activeCodes.isEmpty)
+              Text(
+                strings.noRuleAnomaliesText,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: FrozenGuardTheme.subInk,
+                ),
+              )
+            else
+              for (final code in activeCodes)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.bolt_rounded,
+                        size: 16,
+                        color: FrozenGuardTheme.amber,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          strings.ruleCodeSummary(code),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: FrozenGuardTheme.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            const SizedBox(height: 10),
+            Text(
+              strings.ruleGatingSubheader,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: FrozenGuardTheme.subInk,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final gate in ruleGates)
+                  _RuleGateChip(gate: gate, strings: strings),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RuleGateChip extends StatelessWidget {
+  const _RuleGateChip({required this.gate, required this.strings});
+
+  final RuleGateStatus gate;
+  final AppStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = gate.isEnabled;
+    final bg = enabled ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9);
+    final fg = enabled ? const Color(0xFF166534) : FrozenGuardTheme.subInk;
+    final border = enabled ? const Color(0xFF86EFAC) : FrozenGuardTheme.line;
+
+    return Container(
+      key: Key('unit_rule_gate_${gate.ruleId.code}'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: border),
+      ),
+      child: Text(
+        strings.ruleGateBadgeLabel(gate),
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: fg,
+        ),
+      ),
+    );
+  }
+}
+
+class _EngineKeyValueRow extends StatelessWidget {
+  const _EngineKeyValueRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: FrozenGuardTheme.subInk,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          value,
+          style: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w800,
+            color: FrozenGuardTheme.ink,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -241,7 +586,7 @@ class _StatusBanner extends StatelessWidget {
               ),
               if (prediction.mlAlert == null)
                 Text(
-                  '${prediction.healthScore}%',
+                  strings.formatHealthScore(prediction),
                   key: const Key('details_health_score'),
                   style: TextStyle(
                     fontSize: 24,
@@ -253,7 +598,7 @@ class _StatusBanner extends StatelessWidget {
                 Flexible(
                   child: Text(
                     prediction.incompleteData
-                        ? strings.missingStaleData
+                        ? strings.unavailableLabel
                         : strings.modelScoresText(
                             prediction.mlAlert!.partScore,
                             prediction.mlAlert!.codeScore,
@@ -391,7 +736,6 @@ class _LossPreventionGuidanceBox extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
-            // Step 1 — Protect Stock
             _GuidanceStepTile(
               badgeNumber: '1',
               icon: Icons.inventory_2_outlined,
@@ -400,7 +744,6 @@ class _LossPreventionGuidanceBox extends StatelessWidget {
               description: strings.stockGuidanceText(prediction),
             ),
             const SizedBox(height: 10),
-            // Step 2 — Fix Machine
             _GuidanceStepTile(
               badgeNumber: '2',
               icon: Icons.build_circle_outlined,
@@ -632,22 +975,23 @@ class _FinancialPillsRow extends StatelessWidget {
   const _FinancialPillsRow({
     required this.stockAtRiskEgp,
     required this.wastedEgpMonthly,
+    required this.incompleteData,
     required this.strings,
   });
 
   final int stockAtRiskEgp;
   final int wastedEgpMonthly;
+  final bool incompleteData;
   final AppStrings strings;
 
   @override
   Widget build(BuildContext context) {
-    final stockIsAtRisk = stockAtRiskEgp > 0;
+    final stockIsAtRisk = !incompleteData && stockAtRiskEgp > 0;
 
     return IntrinsicHeight(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Pill 1: Inventory at Risk (EGP)
           Expanded(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
@@ -681,14 +1025,18 @@ class _FinancialPillsRow extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: AlignmentDirectional.centerStart,
                     child: Text(
-                      strings.formatEgp(stockAtRiskEgp),
+                      incompleteData
+                          ? strings.unavailableLabel
+                          : strings.formatEgp(stockAtRiskEgp),
                       key: const Key('pill_stock_egp'),
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w900,
-                        color: stockIsAtRisk
-                            ? FrozenGuardTheme.red
-                            : FrozenGuardTheme.green,
+                        color: incompleteData
+                            ? FrozenGuardTheme.subInk
+                            : (stockIsAtRisk
+                                  ? FrozenGuardTheme.red
+                                  : FrozenGuardTheme.green),
                       ),
                     ),
                   ),
@@ -697,7 +1045,6 @@ class _FinancialPillsRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
-          // Pill 2: Wasted Electricity (EGP/month)
           Expanded(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
@@ -724,14 +1071,18 @@ class _FinancialPillsRow extends StatelessWidget {
                     fit: BoxFit.scaleDown,
                     alignment: AlignmentDirectional.centerStart,
                     child: Text(
-                      strings.formatEgp(wastedEgpMonthly, perMonth: true),
+                      incompleteData
+                          ? strings.unavailableLabel
+                          : strings.formatEgp(wastedEgpMonthly, perMonth: true),
                       key: const Key('pill_wasted_egp'),
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w900,
-                        color: wastedEgpMonthly > 0
-                            ? FrozenGuardTheme.amber
-                            : FrozenGuardTheme.green,
+                        color: incompleteData
+                            ? FrozenGuardTheme.subInk
+                            : (wastedEgpMonthly > 0
+                                  ? FrozenGuardTheme.amber
+                                  : FrozenGuardTheme.green),
                       ),
                     ),
                   ),
@@ -754,6 +1105,12 @@ class _SensorTilesGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = fridge.prediction.telemetry;
+    final pfSourceBadge = t.powerFactor != null && t.powerFactorSource != null
+        ? strings.powerFactorSourceLabel(t.powerFactorSource)
+        : null;
+    final highVib =
+        (t.vibrationG != null && t.vibrationG! > 0.85) ||
+        (t.vibrationMms != null && t.vibrationMms! >= 4.5);
 
     return Column(
       children: [
@@ -766,7 +1123,7 @@ class _SensorTilesGrid extends StatelessWidget {
                   tileKey: const Key('sensor_temp'),
                   icon: Icons.thermostat_rounded,
                   label: strings.tempTileLabel,
-                  value: strings.formatTemp(t.tempC),
+                  value: strings.formatTemp(t.ambientTempC),
                   iconColor: FrozenGuardTheme.brand,
                 ),
               ),
@@ -776,9 +1133,46 @@ class _SensorTilesGrid extends StatelessWidget {
                   tileKey: const Key('sensor_amps'),
                   icon: Icons.bolt_rounded,
                   label: strings.powerTileLabel,
-                  value:
-                      '${t.compressorAmps.toStringAsFixed(1)} ${strings.ampsUnit}',
+                  value: strings.formatPowerW(
+                    t.powerW,
+                    fallbackAmps: t.compressorAmps,
+                  ),
                   iconColor: FrozenGuardTheme.amber,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: _SensorTile(
+                  tileKey: const Key('sensor_pf'),
+                  icon: Icons.speed_rounded,
+                  label: strings.pfTileLabel,
+                  value: strings.formatPowerFactor(t.powerFactor),
+                  badgeText: pfSourceBadge,
+                  badgeKey: const Key('pf_source_badge'),
+                  badgeAccent: t.powerFactorSource == PowerFactorSource.measured
+                      ? FrozenGuardTheme.green
+                      : FrozenGuardTheme.amber,
+                  iconColor: FrozenGuardTheme.brand,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _SensorTile(
+                  tileKey: const Key('sensor_fan_rpm'),
+                  icon: Icons.air_rounded,
+                  label: strings.fanRpmTileLabel,
+                  value: strings.formatFanRpm(t.fanRpm),
+                  iconColor:
+                      (t.fanRpm != null && t.fanRpm! < 900)
+                      ? FrozenGuardTheme.amber
+                      : FrozenGuardTheme.brand,
                 ),
               ),
             ],
@@ -794,9 +1188,11 @@ class _SensorTilesGrid extends StatelessWidget {
                   tileKey: const Key('sensor_vibration'),
                   icon: Icons.vibration_rounded,
                   label: strings.vibrationTileLabel,
-                  value:
-                      '${t.vibrationMms.toStringAsFixed(1)} ${strings.vibrationUnit}',
-                  iconColor: t.vibrationMms >= 4.5
+                  value: strings.formatVibration(
+                    t.vibrationG,
+                    fallbackMms: t.vibrationMms,
+                  ),
+                  iconColor: highVib
                       ? FrozenGuardTheme.red
                       : FrozenGuardTheme.brand,
                 ),
@@ -805,17 +1201,17 @@ class _SensorTilesGrid extends StatelessWidget {
               Expanded(
                 child: _SensorTile(
                   tileKey: const Key('sensor_door'),
-                  icon: t.doorOpen
+                  icon: t.doorOpen == true
                       ? Icons.sensor_door_rounded
                       : Icons.door_front_door_outlined,
                   label: strings.doorTileLabel,
-                  value: t.doorOpen
-                      ? strings.doorOpenValue
-                      : strings.doorClosedValue,
-                  iconColor: t.doorOpen
-                      ? FrozenGuardTheme.amber
-                      : FrozenGuardTheme.green,
-                  highlightWarn: t.doorOpen,
+                  value: strings.formatDoorStatus(t.doorOpen),
+                  iconColor: t.doorOpen == null
+                      ? FrozenGuardTheme.subInk
+                      : (t.doorOpen!
+                            ? FrozenGuardTheme.amber
+                            : FrozenGuardTheme.green),
+                  highlightWarn: t.doorOpen == true,
                 ),
               ),
             ],
@@ -833,6 +1229,9 @@ class _SensorTile extends StatelessWidget {
     required this.label,
     required this.value,
     required this.iconColor,
+    this.badgeText,
+    this.badgeKey,
+    this.badgeAccent,
     this.highlightWarn = false,
   });
 
@@ -841,6 +1240,9 @@ class _SensorTile extends StatelessWidget {
   final String label;
   final String value;
   final Color iconColor;
+  final String? badgeText;
+  final Key? badgeKey;
+  final Color? badgeAccent;
   final bool highlightWarn;
 
   @override
@@ -859,13 +1261,40 @@ class _SensorTile extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: iconColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, size: 22, color: iconColor),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: iconColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(icon, size: 22, color: iconColor),
+                ),
+                if (badgeText != null)
+                  Container(
+                    key: badgeKey,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (badgeAccent ?? FrozenGuardTheme.brand).withValues(
+                        alpha: 0.14,
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      badgeText!,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: badgeAccent ?? FrozenGuardTheme.brand,
+                      ),
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 12),
             Text(
@@ -873,7 +1302,7 @@ class _SensorTile extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                fontSize: 12.5,
+                fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: FrozenGuardTheme.subInk,
               ),
@@ -885,7 +1314,7 @@ class _SensorTile extends StatelessWidget {
               child: Text(
                 value,
                 style: TextStyle(
-                  fontSize: 20,
+                  fontSize: 19,
                   fontWeight: FontWeight.w900,
                   color: highlightWarn
                       ? FrozenGuardTheme.amber

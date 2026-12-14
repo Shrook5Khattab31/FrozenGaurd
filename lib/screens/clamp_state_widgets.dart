@@ -50,6 +50,13 @@ HealthPalette paletteForUnitState(UnitHealthState state) {
         border: Color(0xFFFCA5A5),
         icon: Icons.priority_high_rounded,
       );
+    case UnitHealthState.unavailable:
+      return const HealthPalette(
+        fg: Color(0xFF475569),
+        bg: Color(0xFFF1F5F9),
+        border: Color(0xFFCBD5E1),
+        icon: Icons.help_outline_rounded,
+      );
   }
 }
 
@@ -376,6 +383,7 @@ class PowerBaselineBandCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hasPower = features.hasPowerData;
     final baseW = features.baseline.steadyPowerW;
     final halfBand = math.max(50.0, features.baseline.powerBandHalfWidthW);
     final currW = features.steadyPowerAmbientNormW;
@@ -389,13 +397,19 @@ class PowerBaselineBandCard extends StatelessWidget {
     final bandStartFrac = ((lowBand - minScale) / span).clamp(0.0, 1.0);
     final bandEndFrac = ((highBand - minScale) / span).clamp(0.0, 1.0);
     final markerFrac = ((currW - minScale) / span).clamp(0.02, 0.98);
-    final outOfBand = currW < lowBand || currW > highBand;
+    final outOfBand = hasPower && (currW < lowBand || currW > highBand);
 
     final pfDelta = features.pfDeltaFromBaseline;
+    final pfValueText = features.matchedLoadPf == null
+        ? strings.unavailableLabel
+        : (pfDelta == null
+              ? features.matchedLoadPf!.toStringAsFixed(2)
+              : '${features.matchedLoadPf!.toStringAsFixed(2)} (${pfDelta >= 0 ? '+' : ''}${pfDelta.toStringAsFixed(2)})');
 
     return Semantics(
-      label:
-          '${strings.steadyPowerLabel}: ${currW.round()} W. ${strings.baselineBandLabel}: ${lowBand.round()}–${highBand.round()} W.',
+      label: hasPower
+          ? '${strings.steadyPowerLabel}: ${currW.round()} W. ${strings.baselineBandLabel}: ${lowBand.round()}–${highBand.round()} W.'
+          : '${strings.steadyPowerLabel}: ${strings.unavailableLabel}.',
       child: Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -416,72 +430,88 @@ class PowerBaselineBandCard extends StatelessWidget {
                   Expanded(
                     child: _KeyValStat(
                       label: strings.steadyPowerLabel,
-                      value: '${currW.round()} W',
-                      accent: outOfBand
-                          ? FrozenGuardTheme.amber
-                          : FrozenGuardTheme.green,
+                      value: hasPower
+                          ? '${currW.round()} W'
+                          : strings.unavailableLabel,
+                      accent: !hasPower
+                          ? FrozenGuardTheme.subInk
+                          : (outOfBand
+                                ? FrozenGuardTheme.amber
+                                : FrozenGuardTheme.green),
                     ),
                   ),
                   Expanded(
                     child: _KeyValStat(
                       label: strings.baselineBandLabel,
-                      value: '${lowBand.round()}–${highBand.round()} W',
+                      value: hasPower
+                          ? '${lowBand.round()}–${highBand.round()} W'
+                          : strings.unavailableLabel,
                       accent: FrozenGuardTheme.subInk,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final w = constraints.maxWidth;
-                  return SizedBox(
-                    height: 28,
-                    child: Stack(
-                      alignment: Alignment.centerLeft,
-                      children: [
-                        Container(
-                          height: 12,
-                          width: w,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFE2E8F0),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                        Positioned(
-                          left: w * bandStartFrac,
-                          width: math.max(8, w * (bandEndFrac - bandStartFrac)),
-                          child: Container(
+              if (hasPower) ...[
+                const SizedBox(height: 12),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final w = constraints.maxWidth;
+                    return SizedBox(
+                      height: 28,
+                      child: Stack(
+                        alignment: Alignment.centerLeft,
+                        children: [
+                          Container(
                             height: 12,
+                            width: w,
                             decoration: BoxDecoration(
-                              color: FrozenGuardTheme.green.withValues(
-                                alpha: 0.30,
-                              ),
+                              color: const Color(0xFFE2E8F0),
                               borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: FrozenGuardTheme.green),
                             ),
                           ),
-                        ),
-                        Positioned(
-                          left: (w * markerFrac) - 8,
-                          child: Container(
-                            width: 16,
-                            height: 24,
-                            decoration: BoxDecoration(
-                              color: outOfBand
-                                  ? FrozenGuardTheme.amber
-                                  : FrozenGuardTheme.brand,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.white, width: 2),
+                          Positioned(
+                            left: w * bandStartFrac,
+                            width: math.max(
+                              8,
+                              w * (bandEndFrac - bandStartFrac),
+                            ),
+                            child: Container(
+                              height: 12,
+                              decoration: BoxDecoration(
+                                color: FrozenGuardTheme.green.withValues(
+                                  alpha: 0.30,
+                                ),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: FrozenGuardTheme.green,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-              if (hasPowerFactor && features.matchedLoadPf != null) ...[
+                          Positioned(
+                            left: (w * markerFrac) - 8,
+                            child: Container(
+                              width: 16,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                color: outOfBand
+                                    ? FrozenGuardTheme.amber
+                                    : FrozenGuardTheme.brand,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: Colors.white,
+                                  width: 2,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+              if (hasPowerFactor) ...[
                 const Divider(height: 22),
                 Row(
                   children: [
@@ -495,10 +525,41 @@ class PowerBaselineBandCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (features.matchedLoadPf != null &&
+                        features.powerFactorSource != null) ...[
+                      Container(
+                        key: const Key('clamp_pf_source_badge'),
+                        margin: const EdgeInsetsDirectional.only(end: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color:
+                              features.powerFactorSource ==
+                                  PowerFactorSource.measured
+                              ? const Color(0xFFDCFCE7)
+                              : const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          strings.powerFactorSourceBadge(
+                            features.powerFactorSource,
+                          ),
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color:
+                                features.powerFactorSource ==
+                                    PowerFactorSource.measured
+                                ? const Color(0xFF166534)
+                                : const Color(0xFF92400E),
+                          ),
+                        ),
+                      ),
+                    ],
                     Text(
-                      pfDelta == null
-                          ? features.matchedLoadPf!.toStringAsFixed(2)
-                          : '${features.matchedLoadPf!.toStringAsFixed(2)} (${pfDelta >= 0 ? '+' : ''}${pfDelta.toStringAsFixed(2)})',
+                      pfValueText,
                       style: const TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w800,
@@ -508,10 +569,68 @@ class PowerBaselineBandCard extends StatelessWidget {
                   ],
                 ),
               ],
+              const Divider(height: 22),
+              Wrap(
+                spacing: 16,
+                runSpacing: 8,
+                children: [
+                  _MiniTelemetryChip(
+                    label: strings.ambientRoomTempLabel,
+                    value: features.currentAmbientTempC != null
+                        ? '${features.currentAmbientTempC!.toStringAsFixed(1)}°C'
+                        : strings.unavailableLabel,
+                  ),
+                  _MiniTelemetryChip(
+                    label: strings.fanRpmLabel,
+                    value: features.latestFanRpm != null
+                        ? '${features.latestFanRpm!.round()} RPM'
+                        : strings.unavailableLabel,
+                  ),
+                  _MiniTelemetryChip(
+                    label: strings.vibrationGLabel,
+                    value: features.latestVibrationG != null
+                        ? '${features.latestVibrationG!.toStringAsFixed(2)} g'
+                        : strings.unavailableLabel,
+                  ),
+                ],
+              ),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _MiniTelemetryChip extends StatelessWidget {
+  const _MiniTelemetryChip({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: FrozenGuardTheme.subInk,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w800,
+            color: FrozenGuardTheme.ink,
+          ),
+        ),
+      ],
     );
   }
 }

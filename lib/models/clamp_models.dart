@@ -1,10 +1,15 @@
 import 'dart:convert';
 
+import 'ml_alert.dart';
+
+export 'ml_alert.dart' show PowerFactorSource;
+
 enum UnitHealthState {
   learning,
   normal,
   watch,
-  actNow;
+  actNow,
+  unavailable;
 
   static UnitHealthState fromWire(String? raw) {
     switch (raw) {
@@ -14,20 +19,33 @@ enum UnitHealthState {
         return UnitHealthState.watch;
       case 'actNow':
         return UnitHealthState.actNow;
+      case 'unavailable':
+        return UnitHealthState.unavailable;
       default:
         return UnitHealthState.normal;
     }
   }
 }
 
+/// Electrical circuit scope metered by the current clamp.
+///
+/// Defaults to [unverified] because fan-compressor shared circuit wiring is
+/// NOT confirmed in the hardware design and must never be assumed.
 enum MeteredLoadScope {
-  wholeFeed,
-  compressorOnly;
+  unverified,
+  compressorOnly,
+  wholeFeed;
 
-  static MeteredLoadScope fromWire(String? raw) =>
-      raw == 'compressorOnly'
-          ? MeteredLoadScope.compressorOnly
-          : MeteredLoadScope.wholeFeed;
+  static MeteredLoadScope fromWire(String? raw) {
+    switch (raw) {
+      case 'compressorOnly':
+        return MeteredLoadScope.compressorOnly;
+      case 'wholeFeed':
+        return MeteredLoadScope.wholeFeed;
+      default:
+        return MeteredLoadScope.unverified;
+    }
+  }
 }
 
 enum MotorVendorPreset {
@@ -51,7 +69,6 @@ enum ThresholdProvenance {
   sourcedBitzer,
   sourcedCopeland,
   sourcedStorageAnchor,
-  sourcedRefrigerantLimit,
   unvalidatedIndicative,
 }
 
@@ -64,7 +81,8 @@ enum RuleId {
   r6('R6'),
   r7('R7'),
   r8('R8'),
-  r9('R9');
+  r9('R9'),
+  r10('R10');
 
   const RuleId(this.code);
   final String code;
@@ -73,6 +91,54 @@ enum RuleId {
     return RuleId.values.firstWhere(
       (r) => r.code.toUpperCase() == raw.toUpperCase(),
       orElse: () => RuleId.r9,
+    );
+  }
+}
+
+enum RuleGateState {
+  enabled,
+  disabledMissingInput,
+  disabledCircuitUnverified;
+
+  static RuleGateState fromWire(String? raw) {
+    switch (raw) {
+      case 'disabledMissingInput':
+        return RuleGateState.disabledMissingInput;
+      case 'disabledCircuitUnverified':
+        return RuleGateState.disabledCircuitUnverified;
+      default:
+        return RuleGateState.enabled;
+    }
+  }
+}
+
+/// Explicit runtime gating status for each rule in R1–R10.
+class RuleGateStatus {
+  const RuleGateStatus({
+    required this.ruleId,
+    required this.state,
+    this.missingInputs = const [],
+  });
+
+  final RuleId ruleId;
+  final RuleGateState state;
+  final List<String> missingInputs;
+
+  bool get isEnabled => state == RuleGateState.enabled;
+
+  Map<String, dynamic> toJson() => {
+        'ruleId': ruleId.code,
+        'state': state.name,
+        if (missingInputs.isNotEmpty) 'missingInputs': missingInputs,
+      };
+
+  factory RuleGateStatus.fromJson(Map<String, dynamic> json) {
+    return RuleGateStatus(
+      ruleId: RuleId.fromCode(json['ruleId'] as String? ?? 'R9'),
+      state: RuleGateState.fromWire(json['state'] as String?),
+      missingInputs: (json['missingInputs'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
     );
   }
 }
@@ -120,43 +186,71 @@ enum ScreenViewState {
   ready,
 }
 
-/// Raw reading from a single current clamp (+ optional room/ambient sensors).
+/// 1-minute ESP32 telemetry reading.
+///
+/// Every sensor field is nullable when missing so unavailable inputs stay `null`
+/// and render as `"Unavailable"` / `"غير متاح"` instead of falling back to `0` or healthy.
+/// No pressure sensors are present in the hardware design.
+/// Note: The ESP32 firmware tracks compressor on/off transitions internally at a
+/// higher sub-second rate between 1-minute publishes via [esp32StartsCount] and
+/// [esp32RunSeconds] for accurate start count and runtime.
 class ClampSample {
   const ClampSample({
     required this.timestampMs,
-    required this.powerW,
+    this.powerW,
     this.powerFactor,
+    this.powerFactorSource,
     this.peakInrushW,
     this.ambientTempC,
     this.roomTempC,
+    this.fanRpm,
+    this.vibrationG,
     this.coolingDemanded,
-    this.dischargeTempC,
-    this.superheatF,
+    this.esp32StartsCount,
+    this.esp32RunSeconds,
   });
 
   final int timestampMs;
-  final double powerW;
+  final double? powerW;
   final double? powerFactor;
+  final PowerFactorSource? powerFactorSource;
   final double? peakInrushW;
-  final double? ambientTempC;
-  final double? roomTempC;
-  final bool? coolingDemanded;
-  final double? dischargeTempC;
-  final double? superheatF;
 
-  DateTime get timestamp =>
-      DateTime.fromMillisecondsSinceEpoch(timestampMs);
+  /// Room / cold-store temperature (`ambient_temp_c` in confirmed hardware schema).
+  final double? ambientTempC;
+
+  /// Optional explicit cold-room temperature alias when reported separately.
+  final double? roomTempC;
+
+  /// Optional evaporator/condenser fan speed in RPM (`fan_rpm` in full AI design).
+  final double? fanRpm;
+
+  /// Optional accelerometer vibration in g (`vibration_g` in full AI design).
+  final double? vibrationG;
+
+  final bool? coolingDemanded;
+
+  /// Optional sub-minute compressor start transitions counted internally on ESP32.
+  final int? esp32StartsCount;
+
+  /// Optional sub-minute compressor run duration (seconds) accumulated internally on ESP32.
+  final double? esp32RunSeconds;
+
+  DateTime get timestamp => DateTime.fromMillisecondsSinceEpoch(timestampMs);
 
   Map<String, dynamic> toJson() => {
         'ts': timestampMs,
-        'p': powerW,
+        if (powerW != null) 'p': powerW,
         if (powerFactor != null) 'pf': powerFactor,
+        if (powerFactorSource != null) 'pfs': powerFactorSource!.toWire(),
         if (peakInrushW != null) 'pk': peakInrushW,
         if (ambientTempC != null) 'amb': ambientTempC,
         if (roomTempC != null) 'rm': roomTempC,
+        if (fanRpm != null) 'rpm': fanRpm,
+        if (vibrationG != null) 'vib_g': vibrationG,
         if (coolingDemanded != null) 'dem': coolingDemanded,
-        if (dischargeTempC != null) 'dis': dischargeTempC,
-        if (superheatF != null) 'sh': superheatF,
+        if (esp32StartsCount != null) 'starts': esp32StartsCount,
+        if (esp32RunSeconds != null) 'run_s': esp32RunSeconds,
       };
 
   factory ClampSample.fromJson(Map<String, dynamic> json) {
@@ -169,37 +263,60 @@ class ClampSample {
                 DateTime.now().millisecondsSinceEpoch
             : DateTime.now().millisecondsSinceEpoch);
 
+    double? optDouble(Object? a, [Object? b]) {
+      final raw = a ?? b;
+      if (raw is num && raw.isFinite) return raw.toDouble();
+      return null;
+    }
+
+    int? optInt(Object? a, [Object? b]) {
+      final raw = a ?? b;
+      if (raw is num && raw.isFinite) return raw.toInt();
+      return null;
+    }
+
     return ClampSample(
       timestampMs: ts,
-      powerW: ((json['p'] ?? json['power_w'] ?? 0) as num).toDouble(),
-      powerFactor: ((json['pf'] ?? json['power_factor']) as num?)?.toDouble(),
-      peakInrushW: ((json['pk'] ?? json['peak_inrush_w']) as num?)?.toDouble(),
-      ambientTempC:
-          ((json['amb'] ?? json['ambient_temp_c']) as num?)?.toDouble(),
-      roomTempC: ((json['rm'] ?? json['room_temp_c']) as num?)?.toDouble(),
-      coolingDemanded:
-          (json['dem'] ?? json['cooling_demanded']) as bool?,
-      dischargeTempC:
-          ((json['dis'] ?? json['discharge_temp_c']) as num?)?.toDouble(),
-      superheatF: ((json['sh'] ?? json['superheat_f']) as num?)?.toDouble(),
+      powerW: optDouble(json['p'], json['power_w']),
+      powerFactor: optDouble(json['pf'], json['power_factor']),
+      powerFactorSource: PowerFactorSource.tryFromWire(
+        json['pfs'] ?? json['power_factor_source'],
+      ),
+      peakInrushW: optDouble(json['pk'], json['peak_inrush_w']),
+      ambientTempC: optDouble(json['amb'], json['ambient_temp_c']),
+      roomTempC: optDouble(json['rm'], json['room_temp_c']),
+      fanRpm: optDouble(json['rpm'], json['fan_rpm']),
+      vibrationG: optDouble(json['vib_g'], json['vibration_g']),
+      coolingDemanded: (json['dem'] ?? json['cooling_demanded']) as bool?,
+      esp32StartsCount: optInt(json['starts'], json['esp32_starts']),
+      esp32RunSeconds: optDouble(json['run_s'], json['esp32_run_s']),
     );
   }
 }
 
-/// Per-unit hardware & rule threshold configuration separating sourced limits
-/// from user-editable indicative/unvalidated rules of thumb.
+/// Per-unit confirmed hardware & rule threshold configuration separating sourced
+/// limits from user-editable indicative/unvalidated rules of thumb.
+///
+/// Confirmed hardware cadence:
+/// - ESP32 telemetry publish interval: 60 s (1 minute), with internal high-rate
+///   compressor on/off transition tracking on the ESP32.
+/// - Backend AI prediction interval: 15 minutes.
+/// - Healthy baseline learning window: 14 days.
+/// - No pressure sensors; fan-compressor circuit sharing is NOT confirmed
+///   ([MeteredLoadScope.unverified] by default).
 class UnitClampConfig {
   const UnitClampConfig({
     required this.unitId,
     required this.nameEn,
     required this.nameAr,
     this.hasPowerFactor = true,
-    this.samplingIntervalSec = 10,
-    this.meteredLoads = MeteredLoadScope.wholeFeed,
+    this.defaultPowerFactorSource = PowerFactorSource.measured,
+    this.samplingIntervalSec = 60,
+    this.aiPredictionIntervalMin = 15,
+    this.esp32TracksInternalTransitions = true,
+    this.meteredLoads = MeteredLoadScope.unverified,
     this.hasRoomTempSensor = true,
     this.hasAmbientTempSensor = true,
-    this.hasRefrigerantTempSensors = false,
-    this.isScrollCompressor = false,
     this.motorVendorPreset = MotorVendorPreset.bitzer,
     // Sourced defaults (BITZER: 6-10 DOL starts/h, abs max 6-20, min run 2-5 min;
     // Copeland: 12 starts/h, 10 s min off; Storage anchor: -18 C)
@@ -208,7 +325,6 @@ class UnitClampConfig {
     this.minRunMinutes = 3.0,
     this.minOffSeconds = 10,
     this.storageAnchorC = -18.0,
-    this.maxDischargeTempC = 121.0,
     // Indicative / unvalidated defaults (explicitly badged in UI & editable)
     this.dutyDriftPct = 10.0,
     this.powerDriftUpPct = 5.0,
@@ -219,22 +335,32 @@ class UnitClampConfig {
     this.minDefrostMinutes = 12.0,
     this.capacityDivergencePct = 12.0,
     this.maxDemandZeroCurrentMinutes = 35.0,
+    this.minHealthyFanRpm = 900.0,
+    this.maxHealthyVibrationG = 0.85,
     this.standbyCutoffWatts = 80.0,
     this.compressorOnThresholdWatts = 450.0,
     this.staleMinutes = 15,
-    this.minBaselineDays = 3,
+    this.minBaselineDays = 14,
   });
 
   final String unitId;
   final String nameEn;
   final String nameAr;
   final bool hasPowerFactor;
+  final PowerFactorSource defaultPowerFactorSource;
+
+  /// ESP32 telemetry reporting interval in seconds (confirmed: 60s / 1 minute).
   final int samplingIntervalSec;
+
+  /// Backend XGBoost AI prediction interval in minutes (confirmed: 15 minutes).
+  final int aiPredictionIntervalMin;
+
+  /// True because ESP32 samples compressor transitions internally at higher rate.
+  final bool esp32TracksInternalTransitions;
+
   final MeteredLoadScope meteredLoads;
   final bool hasRoomTempSensor;
   final bool hasAmbientTempSensor;
-  final bool hasRefrigerantTempSensors;
-  final bool isScrollCompressor;
   final MotorVendorPreset motorVendorPreset;
 
   // Sourced limits
@@ -243,9 +369,6 @@ class UnitClampConfig {
   final double minRunMinutes;
   final int minOffSeconds;
   final double storageAnchorC;
-  final double maxDischargeTempC;
-
-  double get minSuperheatF => isScrollCompressor ? 10.0 : 15.0;
 
   // Unvalidated / indicative user-editable config parameters
   final double dutyDriftPct;
@@ -257,9 +380,13 @@ class UnitClampConfig {
   final double minDefrostMinutes;
   final double capacityDivergencePct;
   final double maxDemandZeroCurrentMinutes;
+  final double minHealthyFanRpm;
+  final double maxHealthyVibrationG;
   final double standbyCutoffWatts;
   final double compressorOnThresholdWatts;
   final int staleMinutes;
+
+  /// Healthy baseline window in days (confirmed: 14 days).
   final int minBaselineDays;
 
   UnitClampConfig applyVendorPreset(MotorVendorPreset preset) {
@@ -289,12 +416,13 @@ class UnitClampConfig {
     String? nameEn,
     String? nameAr,
     bool? hasPowerFactor,
+    PowerFactorSource? defaultPowerFactorSource,
     int? samplingIntervalSec,
+    int? aiPredictionIntervalMin,
+    bool? esp32TracksInternalTransitions,
     MeteredLoadScope? meteredLoads,
     bool? hasRoomTempSensor,
     bool? hasAmbientTempSensor,
-    bool? hasRefrigerantTempSensors,
-    bool? isScrollCompressor,
     MotorVendorPreset? motorVendorPreset,
     int? maxStartsPerHour,
     int? absMaxStartsPerHour,
@@ -314,20 +442,22 @@ class UnitClampConfig {
       nameEn: nameEn ?? this.nameEn,
       nameAr: nameAr ?? this.nameAr,
       hasPowerFactor: hasPowerFactor ?? this.hasPowerFactor,
+      defaultPowerFactorSource:
+          defaultPowerFactorSource ?? this.defaultPowerFactorSource,
       samplingIntervalSec: samplingIntervalSec ?? this.samplingIntervalSec,
+      aiPredictionIntervalMin:
+          aiPredictionIntervalMin ?? this.aiPredictionIntervalMin,
+      esp32TracksInternalTransitions:
+          esp32TracksInternalTransitions ?? this.esp32TracksInternalTransitions,
       meteredLoads: meteredLoads ?? this.meteredLoads,
       hasRoomTempSensor: hasRoomTempSensor ?? this.hasRoomTempSensor,
       hasAmbientTempSensor: hasAmbientTempSensor ?? this.hasAmbientTempSensor,
-      hasRefrigerantTempSensors:
-          hasRefrigerantTempSensors ?? this.hasRefrigerantTempSensors,
-      isScrollCompressor: isScrollCompressor ?? this.isScrollCompressor,
       motorVendorPreset: motorVendorPreset ?? this.motorVendorPreset,
       maxStartsPerHour: maxStartsPerHour ?? this.maxStartsPerHour,
       absMaxStartsPerHour: absMaxStartsPerHour ?? this.absMaxStartsPerHour,
       minRunMinutes: minRunMinutes ?? this.minRunMinutes,
       minOffSeconds: minOffSeconds ?? this.minOffSeconds,
       storageAnchorC: storageAnchorC ?? this.storageAnchorC,
-      maxDischargeTempC: maxDischargeTempC,
       dutyDriftPct: dutyDriftPct ?? this.dutyDriftPct,
       powerDriftUpPct: powerDriftUpPct ?? this.powerDriftUpPct,
       powerDriftDownPct: powerDriftDownPct ?? this.powerDriftDownPct,
@@ -338,6 +468,8 @@ class UnitClampConfig {
       minDefrostMinutes: minDefrostMinutes,
       capacityDivergencePct: capacityDivergencePct,
       maxDemandZeroCurrentMinutes: maxDemandZeroCurrentMinutes,
+      minHealthyFanRpm: minHealthyFanRpm,
+      maxHealthyVibrationG: maxHealthyVibrationG,
       standbyCutoffWatts: standbyCutoffWatts,
       compressorOnThresholdWatts: compressorOnThresholdWatts,
       staleMinutes: staleMinutes ?? this.staleMinutes,
@@ -350,12 +482,13 @@ class UnitClampConfig {
         'nameEn': nameEn,
         'nameAr': nameAr,
         'hasPowerFactor': hasPowerFactor,
+        'defaultPowerFactorSource': defaultPowerFactorSource.toWire(),
         'samplingIntervalSec': samplingIntervalSec,
+        'aiPredictionIntervalMin': aiPredictionIntervalMin,
+        'esp32TracksInternalTransitions': esp32TracksInternalTransitions,
         'meteredLoads': meteredLoads.name,
         'hasRoomTempSensor': hasRoomTempSensor,
         'hasAmbientTempSensor': hasAmbientTempSensor,
-        'hasRefrigerantTempSensors': hasRefrigerantTempSensors,
-        'isScrollCompressor': isScrollCompressor,
         'motorVendorPreset': motorVendorPreset.name,
         'maxStartsPerHour': maxStartsPerHour,
         'absMaxStartsPerHour': absMaxStartsPerHour,
@@ -374,18 +507,22 @@ class UnitClampConfig {
   factory UnitClampConfig.fromJson(Map<String, dynamic> json) {
     return UnitClampConfig(
       unitId: json['unitId'] as String? ?? 'store_01',
-      nameEn: json['nameEn'] as String? ?? 'Frozen Store 01',
-      nameAr: json['nameAr'] as String? ?? 'غرفة تجميد 01',
+      nameEn: json['nameEn'] as String? ?? 'Frozen Produce Room 01',
+      nameAr: json['nameAr'] as String? ?? 'غرفة خضار وفواكه مجمدة 01',
       hasPowerFactor: json['hasPowerFactor'] as bool? ?? true,
+      defaultPowerFactorSource:
+          PowerFactorSource.tryFromWire(json['defaultPowerFactorSource']) ??
+              PowerFactorSource.measured,
       samplingIntervalSec:
-          (json['samplingIntervalSec'] as num?)?.toInt() ?? 10,
+          (json['samplingIntervalSec'] as num?)?.toInt() ?? 60,
+      aiPredictionIntervalMin:
+          (json['aiPredictionIntervalMin'] as num?)?.toInt() ?? 15,
+      esp32TracksInternalTransitions:
+          json['esp32TracksInternalTransitions'] as bool? ?? true,
       meteredLoads:
           MeteredLoadScope.fromWire(json['meteredLoads'] as String?),
       hasRoomTempSensor: json['hasRoomTempSensor'] as bool? ?? true,
       hasAmbientTempSensor: json['hasAmbientTempSensor'] as bool? ?? true,
-      hasRefrigerantTempSensors:
-          json['hasRefrigerantTempSensors'] as bool? ?? false,
-      isScrollCompressor: json['isScrollCompressor'] as bool? ?? false,
       motorVendorPreset:
           MotorVendorPreset.fromWire(json['motorVendorPreset'] as String?),
       maxStartsPerHour: (json['maxStartsPerHour'] as num?)?.toInt() ?? 8,
@@ -402,12 +539,12 @@ class UnitClampConfig {
       expectedDefrostIntervalHours:
           (json['expectedDefrostIntervalHours'] as num?)?.toDouble() ?? 6.0,
       staleMinutes: (json['staleMinutes'] as num?)?.toInt() ?? 15,
-      minBaselineDays: (json['minBaselineDays'] as num?)?.toInt() ?? 3,
+      minBaselineDays: (json['minBaselineDays'] as num?)?.toInt() ?? 14,
     );
   }
 }
 
-/// Learned reference baseline for a cold-store unit.
+/// Learned 14-day healthy reference baseline for a cold-store unit.
 class ClampBaseline {
   const ClampBaseline({
     required this.steadyPowerW,
@@ -560,6 +697,8 @@ class ExtractedClampFeatures {
     required this.observedSpanDays,
     required this.dataCoveragePct,
     required this.isFlatlined,
+    this.hasPowerData = true,
+    this.latestPowerW,
     required this.steadyPowerAmbientNormW,
     required this.nightBaselinePowerW,
     required this.fanIdlePowerW,
@@ -577,10 +716,14 @@ class ExtractedClampFeatures {
     required this.rapidTripCount,
     required this.sensorContradictionMinutes,
     this.matchedLoadPf,
+    this.powerFactorSource,
     this.inrushRatio,
     required this.inrushMeasurable,
     this.currentRoomTempC,
     this.currentAmbientTempC,
+    this.latestFanRpm,
+    this.latestVibrationG,
+    this.hasCoolingDemandSignal = false,
     required this.roomTempStable,
     required this.baseline,
     required this.defrostStrip,
@@ -592,6 +735,8 @@ class ExtractedClampFeatures {
   final double observedSpanDays;
   final double dataCoveragePct;
   final bool isFlatlined;
+  final bool hasPowerData;
+  final double? latestPowerW;
 
   final double steadyPowerAmbientNormW;
   final double nightBaselinePowerW;
@@ -611,10 +756,14 @@ class ExtractedClampFeatures {
   final double sensorContradictionMinutes;
 
   final double? matchedLoadPf;
+  final PowerFactorSource? powerFactorSource;
   final double? inrushRatio;
   final bool inrushMeasurable;
   final double? currentRoomTempC;
   final double? currentAmbientTempC;
+  final double? latestFanRpm;
+  final double? latestVibrationG;
+  final bool hasCoolingDemandSignal;
   final bool roomTempStable;
 
   final ClampBaseline baseline;
@@ -622,28 +771,28 @@ class ExtractedClampFeatures {
   final List<TrendPoint> trendPoints;
 
   double get powerDeltaFromBaselinePct {
-    if (baseline.steadyPowerW <= 0) return 0;
+    if (!hasPowerData || baseline.steadyPowerW <= 0) return 0;
     return ((steadyPowerAmbientNormW - baseline.steadyPowerW) /
             baseline.steadyPowerW) *
         100.0;
   }
 
   double get dutyDeltaFromBaselinePct {
-    if (baseline.dutyCycleFraction <= 0) return 0;
+    if (!hasPowerData || baseline.dutyCycleFraction <= 0) return 0;
     return ((dutyCycle24h - baseline.dutyCycleFraction) /
             baseline.dutyCycleFraction) *
         100.0;
   }
 
   double get runTimeDeltaFromBaselinePct {
-    if (baseline.meanRunMinutes <= 0) return 0;
+    if (!hasPowerData || baseline.meanRunMinutes <= 0) return 0;
     return ((meanRunMinutes - baseline.meanRunMinutes) /
             baseline.meanRunMinutes) *
         100.0;
   }
 
   double get pullDownDeltaFromBaselinePct {
-    if (baseline.pullDownMinutes <= 0) return 0;
+    if (!hasPowerData || baseline.pullDownMinutes <= 0) return 0;
     return ((pullDownMinutes - baseline.pullDownMinutes) /
             baseline.pullDownMinutes) *
         100.0;
@@ -660,6 +809,8 @@ class ExtractedClampFeatures {
         'observedSpanDays': observedSpanDays,
         'dataCoveragePct': dataCoveragePct,
         'isFlatlined': isFlatlined,
+        'hasPowerData': hasPowerData,
+        'latestPowerW': latestPowerW,
         'steadyPowerAmbientNormW': steadyPowerAmbientNormW,
         'nightBaselinePowerW': nightBaselinePowerW,
         'fanIdlePowerW': fanIdlePowerW,
@@ -677,10 +828,14 @@ class ExtractedClampFeatures {
         'rapidTripCount': rapidTripCount,
         'sensorContradictionMinutes': sensorContradictionMinutes,
         'matchedLoadPf': matchedLoadPf,
+        'powerFactorSource': powerFactorSource?.toWire(),
         'inrushRatio': inrushRatio,
         'inrushMeasurable': inrushMeasurable,
         'currentRoomTempC': currentRoomTempC,
         'currentAmbientTempC': currentAmbientTempC,
+        'latestFanRpm': latestFanRpm,
+        'latestVibrationG': latestVibrationG,
+        'hasCoolingDemandSignal': hasCoolingDemandSignal,
         'roomTempStable': roomTempStable,
         'baseline': baseline.toJson(),
         'defrostStrip': defrostStrip.map((d) => d.toJson()).toList(),
@@ -694,6 +849,8 @@ class ExtractedClampFeatures {
       observedSpanDays: (json['observedSpanDays'] as num?)?.toDouble() ?? 0,
       dataCoveragePct: (json['dataCoveragePct'] as num?)?.toDouble() ?? 100,
       isFlatlined: json['isFlatlined'] as bool? ?? false,
+      hasPowerData: json['hasPowerData'] as bool? ?? true,
+      latestPowerW: (json['latestPowerW'] as num?)?.toDouble(),
       steadyPowerAmbientNormW:
           (json['steadyPowerAmbientNormW'] as num?)?.toDouble() ?? 0,
       nightBaselinePowerW:
@@ -722,16 +879,24 @@ class ExtractedClampFeatures {
       sensorContradictionMinutes:
           (json['sensorContradictionMinutes'] as num?)?.toDouble() ?? 0,
       matchedLoadPf: (json['matchedLoadPf'] as num?)?.toDouble(),
+      powerFactorSource:
+          PowerFactorSource.tryFromWire(json['powerFactorSource']),
       inrushRatio: (json['inrushRatio'] as num?)?.toDouble(),
       inrushMeasurable: json['inrushMeasurable'] as bool? ?? false,
       currentRoomTempC: (json['currentRoomTempC'] as num?)?.toDouble(),
       currentAmbientTempC: (json['currentAmbientTempC'] as num?)?.toDouble(),
+      latestFanRpm: (json['latestFanRpm'] as num?)?.toDouble(),
+      latestVibrationG: (json['latestVibrationG'] as num?)?.toDouble(),
+      hasCoolingDemandSignal: json['hasCoolingDemandSignal'] as bool? ?? false,
       roomTempStable: json['roomTempStable'] as bool? ?? true,
       baseline: ClampBaseline.fromJson(
         Map<String, dynamic>.from(json['baseline'] as Map? ?? {}),
       ),
       defrostStrip: (json['defrostStrip'] as List<dynamic>? ?? [])
-          .map((e) => DefrostSlotSummary.fromJson(Map<String, dynamic>.from(e as Map)))
+          .map(
+            (e) =>
+                DefrostSlotSummary.fromJson(Map<String, dynamic>.from(e as Map)),
+          )
           .toList(),
       trendPoints: (json['trendPoints'] as List<dynamic>? ?? [])
           .map((e) => TrendPoint.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -900,7 +1065,7 @@ class InterventionEntry {
     return InterventionEntry(
       interventionId: json['interventionId'] as String? ?? '',
       unitId: json['unitId'] as String? ?? 'store_01',
-      unitName: json['unitName'] as String? ?? 'Frozen Store 01',
+      unitName: json['unitName'] as String? ?? 'Frozen Produce Room 01',
       actionSummary: json['actionSummary'] as String? ?? '',
       notes: json['notes'] as String? ?? '',
       resetBaseline: json['resetBaseline'] as bool? ?? false,
@@ -976,13 +1141,15 @@ class OwnerAlertSettings {
   }
 }
 
-/// Combined state snapshot for a monitored cold-store unit.
+/// Combined state snapshot for a monitored frozen-produce cold-store unit.
 class MonitoredStoreUnit {
   const MonitoredStoreUnit({
     required this.config,
     required this.healthState,
     this.features,
     this.detections = const [],
+    this.ruleGates = const [],
+    this.aiDiagnosis,
     this.isStale = false,
   });
 
@@ -990,6 +1157,8 @@ class MonitoredStoreUnit {
   final UnitHealthState healthState;
   final ExtractedClampFeatures? features;
   final List<RuleDetection> detections;
+  final List<RuleGateStatus> ruleGates;
+  final MlAlert? aiDiagnosis;
   final bool isStale;
 
   List<RuleDetection> get activeDetections =>
@@ -1000,6 +1169,8 @@ class MonitoredStoreUnit {
     UnitHealthState? healthState,
     ExtractedClampFeatures? features,
     List<RuleDetection>? detections,
+    List<RuleGateStatus>? ruleGates,
+    MlAlert? aiDiagnosis,
     bool? isStale,
   }) {
     return MonitoredStoreUnit(
@@ -1007,6 +1178,8 @@ class MonitoredStoreUnit {
       healthState: healthState ?? this.healthState,
       features: features ?? this.features,
       detections: detections ?? this.detections,
+      ruleGates: ruleGates ?? this.ruleGates,
+      aiDiagnosis: aiDiagnosis ?? this.aiDiagnosis,
       isStale: isStale ?? this.isStale,
     );
   }

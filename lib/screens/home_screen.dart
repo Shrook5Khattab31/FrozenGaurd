@@ -109,7 +109,7 @@ class _HomeScreenState extends State<HomeScreen> {
             deviceId: f.prediction.deviceId,
             fridgeTitleEn: f.titleEn,
             fridgeTitleAr: f.titleAr,
-            faultType: f.prediction.faultType,
+            faultType: f.prediction.faultType ?? 'Unavailable',
             timeToAction: f.prediction.timeToAction,
             stockAtRiskEgp: f.prediction.stockAtRiskEgp,
             kind: f.prediction.isCritical
@@ -361,7 +361,7 @@ class _HomeScreenState extends State<HomeScreen> {
         fridgeTitleEn: prevFridge.titleEn,
         fridgeTitleAr: prevFridge.titleAr,
         faultType: nextPrediction.mlAlert == null
-            ? nextPrediction.faultType
+            ? (nextPrediction.faultType ?? 'Unavailable')
             : '${AppStrings(widget.lang).modelPartLabel(nextPrediction.mlAlert!)} • ${AppStrings(widget.lang).modelFaultLabel(nextPrediction.mlAlert!)}',
         timeToAction:
             nextPrediction.mlAlert?.leadHours != null &&
@@ -429,7 +429,10 @@ class _HomeScreenState extends State<HomeScreen> {
       stockGuidance: 'Stock is stored safely within target temperature.',
       maintenanceGuidance: 'Running smoothly — no maintenance required.',
       telemetry: SensorTelemetry(
-        tempC: fridge.nominalTempC,
+        ambientTempC: fridge.nominalTempC,
+        powerW: 2150.0,
+        powerFactor: 0.85,
+        powerFactorSource: PowerFactorSource.measured,
         compressorAmps: fridge.nominalAmps,
         vibrationMms: 0.8,
         doorOpen: false,
@@ -463,7 +466,7 @@ class _HomeScreenState extends State<HomeScreen> {
           .createMaintenanceLog(
             uid: widget.user.uid,
             fridge: fridge,
-            resolvedFault: prev.faultType,
+            resolvedFault: prev.faultType ?? 'Unavailable',
             protectedStockEgp: prev.stockAtRiskEgp,
             savedMonthlyEgp: prev.wastedEgpMonthly,
           )
@@ -517,6 +520,21 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted && !_disposed) setState(() {});
   }
 
+  MlAlert? _mlAlertForClampUnit(String clampUnitId) {
+    final suffix = clampUnitId.split('_').last;
+    for (final f in _fridges) {
+      final alert = f.prediction.mlAlert;
+      if (alert == null) continue;
+      if (f.unitId == clampUnitId ||
+          f.unitId == 'fridge_$suffix' ||
+          alert.machineId == clampUnitId ||
+          alert.machineId == 'test_$suffix') {
+        return alert;
+      }
+    }
+    return null;
+  }
+
   void _openClampAlert(RuleDetection detection) {
     final clamp = _clamp;
     final config = clamp?.configFor(detection.unitId);
@@ -526,6 +544,7 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (_) => ClampAlertDetailScreen(
           unitConfig: config,
           detection: detection,
+          aiDiagnosis: _mlAlertForClampUnit(detection.unitId),
           lang: widget.lang,
           onAcknowledge: () => clamp.acknowledge(detection.detectionId),
           onDismissSevenDays: (reason) =>
@@ -651,6 +670,8 @@ class _HomeScreenState extends State<HomeScreen> {
       MaterialPageRoute<void>(
         builder: (_) => ClampUnitDetailScreen(
           unit: unit,
+          aiDiagnosis:
+              unit.aiDiagnosis ?? _mlAlertForClampUnit(unit.config.unitId),
           lang: widget.lang,
           isOffline: !_isLiveMqtt,
           onOpenAlert: _openClampAlert,
@@ -1944,7 +1965,7 @@ class _FridgeVisualCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 10),
                   Text(
-                    '${p.healthScore}%',
+                    strings.formatHealthScore(p),
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w900,
