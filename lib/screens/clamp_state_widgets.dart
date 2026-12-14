@@ -240,18 +240,22 @@ class ScreenBodyStateView extends StatelessWidget {
       case ScreenViewState.loading:
         return Center(
           key: const Key('state_loading_view'),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const CircularProgressIndicator(),
-                const SizedBox(height: 16),
+                const SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(strokeWidth: 3),
+                ),
+                const SizedBox(height: 12),
                 Text(
                   strings.stateLoadingTitle,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 14.5,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                     color: FrozenGuardTheme.subInk,
                   ),
@@ -264,37 +268,37 @@ class ScreenBodyStateView extends StatelessWidget {
       case ScreenViewState.empty:
         return Center(
           key: const Key('state_empty_view'),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Icon(
                   Icons.sensors_off_rounded,
-                  size: 46,
+                  size: 38,
                   color: FrozenGuardTheme.subInk,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
                 Text(
                   emptyOverride ?? strings.stateEmptyTitle,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 16,
+                    fontSize: 15,
                     fontWeight: FontWeight.w800,
                     color: FrozenGuardTheme.ink,
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 Text(
                   strings.stateEmptyBody,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 13.5,
+                    fontSize: 13,
                     color: FrozenGuardTheme.subInk,
                   ),
                 ),
                 if (onRetry != null) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
                   SizedBox(
                     height: 48,
                     child: OutlinedButton.icon(
@@ -312,39 +316,39 @@ class ScreenBodyStateView extends StatelessWidget {
       case ScreenViewState.error:
         return Center(
           key: const Key('state_error_view'),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Icon(
                   Icons.error_outline_rounded,
-                  size: 46,
+                  size: 38,
                   color: FrozenGuardTheme.red,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
                 Text(
                   strings.stateErrorTitle,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 16,
+                    fontSize: 15,
                     fontWeight: FontWeight.w800,
                     color: FrozenGuardTheme.ink,
                   ),
                 ),
                 if (errorDetail != null) ...[
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
                   Text(
                     errorDetail!,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
-                      fontSize: 13,
+                      fontSize: 12.5,
                       color: FrozenGuardTheme.subInk,
                     ),
                   ),
                 ],
                 if (onRetry != null) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
                   SizedBox(
                     height: 48,
                     child: FilledButton.icon(

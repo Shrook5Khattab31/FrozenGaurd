@@ -1168,18 +1168,18 @@ class _HomeScreenState extends State<HomeScreen> {
                     : _clamp!.units.first.config.staleMinutes,
                 strings: ClampStrings(widget.lang),
               ),
-            if (_cloudSyncLoading)
-              SizedBox(
-                height: 170,
+            if (_cloudSyncLoading || (_clamp?.isInitializing ?? false))
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 112),
                 child: ScreenBodyStateView(
                   state: ScreenViewState.loading,
                   strings: ClampStrings(widget.lang),
                   child: const SizedBox.shrink(),
                 ),
               ),
-            if (_cloudSyncFailed)
-              SizedBox(
-                height: 220,
+            if (!_cloudSyncLoading && _cloudSyncFailed)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 180),
                 child: ScreenBodyStateView(
                   state: ScreenViewState.error,
                   strings: ClampStrings(widget.lang),
@@ -1190,9 +1190,10 @@ class _HomeScreenState extends State<HomeScreen> {
             if (!_cloudSyncLoading &&
                 !_cloudSyncFailed &&
                 _clamp != null &&
+                !_clamp!.isInitializing &&
                 _clamp!.units.isEmpty)
-              SizedBox(
-                height: 180,
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 165),
                 child: ScreenBodyStateView(
                   state: ScreenViewState.empty,
                   strings: ClampStrings(widget.lang),
@@ -1202,7 +1203,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             if (_clamp != null && _clamp!.units.isNotEmpty)
               SizedBox(
-                height: 122,
+                height: 136,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 12, 4),
@@ -1216,16 +1217,21 @@ class _HomeScreenState extends State<HomeScreen> {
                             widget.lang,
                           ).healthStateSemantic(unit),
                           child: SizedBox(
-                            width: 230,
+                            width: 236,
                             child: Card(
                               child: InkWell(
                                 onTap: () => _openClampUnit(unit),
                                 borderRadius: BorderRadius.circular(16),
                                 child: Padding(
-                                  padding: const EdgeInsets.all(12),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
                                   child: Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
                                       Text(
                                         ClampStrings(
@@ -1237,18 +1243,18 @@ class _HomeScreenState extends State<HomeScreen> {
                                           fontWeight: FontWeight.w800,
                                         ),
                                       ),
-                                      const SizedBox(height: 8),
                                       HealthStateBadge(
                                         state: unit.healthState,
                                         strings: ClampStrings(widget.lang),
                                       ),
-                                      const Spacer(),
                                       Text(
                                         ClampStrings(
                                           widget.lang,
                                         ).activeDetectionsCount(
                                           unit.activeDetections.length,
                                         ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(fontSize: 12),
                                       ),
                                     ],

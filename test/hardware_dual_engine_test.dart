@@ -4,6 +4,7 @@ import 'package:cold_guard_egypt/l10n/clamp_strings.dart';
 import 'package:cold_guard_egypt/models/clamp_models.dart';
 import 'package:cold_guard_egypt/models/cold_room.dart';
 import 'package:cold_guard_egypt/models/ml_alert.dart';
+import 'package:cold_guard_egypt/screens/clamp_state_widgets.dart';
 import 'package:cold_guard_egypt/screens/clamp_unit_detail_screen.dart';
 import 'package:cold_guard_egypt/screens/unit_details_screen.dart';
 import 'package:cold_guard_egypt/services/clamp_feature_isolate.dart';
@@ -418,6 +419,41 @@ void main() {
       );
       expect(find.byKey(const Key('clamp_rule_gate_R3')), findsOneWidget);
       expect(find.text('Disabled – circuit unverified'), findsOneWidget);
+    });
+
+    testWidgets('ScreenBodyStateView never overflows in compact HomeScreen banner heights even at 1.25x text scale', (tester) async {
+      final strings = ClampStrings(AppLang.en);
+      for (final state in const [
+        ScreenViewState.loading,
+        ScreenViewState.empty,
+        ScreenViewState.error,
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(360, 800),
+                textScaler: TextScaler.linear(1.25),
+              ),
+              child: Scaffold(
+                body: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 165),
+                  child: ScreenBodyStateView(
+                    state: state,
+                    strings: strings,
+                    emptyOverride: strings.noClampUnits,
+                    errorDetail: 'Sync timeout',
+                    onRetry: () {},
+                    child: const SizedBox.shrink(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      }
     });
   });
 }

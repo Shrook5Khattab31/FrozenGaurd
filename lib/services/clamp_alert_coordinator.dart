@@ -43,7 +43,10 @@ class ClampAlertCoordinator extends ChangeNotifier {
   OwnerAlertSettings _settings = const OwnerAlertSettings();
   Future<void> _queue = Future<void>.value();
   Timer? _timer;
+  bool _initialLoadDone = false;
   bool _disposed = false;
+
+  bool get isInitializing => !_initialLoadDone;
 
   OwnerAlertSettings get settings => _settings;
 
@@ -91,26 +94,34 @@ class ClampAlertCoordinator extends ChangeNotifier {
       });
     });
     return _serial(() async {
-      final snapshot = await store.loadInitial(uid);
-      _settings = snapshot.settings;
-      _interventions
-        ..clear()
-        ..addAll(snapshot.interventions);
-      for (final unit in snapshot.units) {
-        _units[unit.config.unitId] = unit;
-      }
-      for (final d in snapshot.detections) {
-        _detections[d.detectionId] = d;
-      }
-      _notify();
+      try {
+        final snapshot = await store.loadInitial(uid);
+        _settings = snapshot.settings;
+        _interventions
+          ..clear()
+          ..addAll(snapshot.interventions);
+        for (final unit in snapshot.units) {
+          _units[unit.config.unitId] = unit;
+        }
+        for (final d in snapshot.detections) {
+          _detections[d.detectionId] = d;
+        }
+        _initialLoadDone = true;
+        _notify();
 
-      final token = await push?.registerDeviceToken();
-      // Not while offline: default settings could overwrite the cloud copy.
-      if (token != null &&
-          token != _settings.fcmToken &&
-          !snapshot.fromOfflineCacheOnly) {
-        _settings = _settings.copyWith(fcmToken: token);
-        await store.saveSettings(uid, _settings);
+        final token = await push?.registerDeviceToken();
+        // Not while offline: default settings could overwrite the cloud copy.
+        if (token != null &&
+            token != _settings.fcmToken &&
+            !snapshot.fromOfflineCacheOnly) {
+          _settings = _settings.copyWith(fcmToken: token);
+          await store.saveSettings(uid, _settings);
+        }
+      } finally {
+        if (!_initialLoadDone) {
+          _initialLoadDone = true;
+          _notify();
+        }
       }
     });
   }

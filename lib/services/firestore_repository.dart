@@ -223,12 +223,18 @@ class FirestoreDatabaseService implements FrozenGuardDatabaseGateway {
             ? Map<String, dynamic>.from(rawTel)
             : <String, dynamic>{};
 
+    final normalizedGoods = _normalizeProduceGoods(
+      unitId: unitId,
+      rawGoodsEn: d['goodsEn'] as String?,
+      rawGoodsAr: d['goodsAr'] as String?,
+    );
+
     return FridgeUnit(
       unitId: unitId,
       titleEn: d['titleEn'] as String? ?? 'Fridge',
       titleAr: d['titleAr'] as String? ?? 'ثلاجة',
-      goodsEn: d['goodsEn'] as String? ?? 'Frozen Produce',
-      goodsAr: d['goodsAr'] as String? ?? 'خضار وفواكه مجمدة',
+      goodsEn: normalizedGoods.$1,
+      goodsAr: normalizedGoods.$2,
       icon: _iconForUnit(unitId),
       nominalTempC: (d['nominalTempC'] as num?)?.toDouble() ?? -18.0,
       nominalAmps: (d['nominalAmps'] as num?)?.toDouble() ?? 12.0,
@@ -294,6 +300,44 @@ class FirestoreDatabaseService implements FrozenGuardDatabaseGateway {
         return AlertKind.doorInfo;
       default:
         return AlertKind.warning;
+    }
+  }
+
+  static (String, String) _normalizeProduceGoods({
+    required String unitId,
+    required String? rawGoodsEn,
+    required String? rawGoodsAr,
+  }) {
+    final lower = (rawGoodsEn ?? '').trim().toLowerCase();
+    const legacyLabels = {
+      '',
+      'frozen meat',
+      'dairy',
+      'dairy & cheese',
+      'pharma',
+      'vaccines & pharma',
+      'backup cold room',
+      'cold storage',
+    };
+    if (!legacyLabels.contains(lower)) {
+      return (
+        rawGoodsEn!.trim(),
+        (rawGoodsAr != null && rawGoodsAr.trim().isNotEmpty)
+            ? rawGoodsAr.trim()
+            : 'خضار وفواكه مجمدة',
+      );
+    }
+    switch (unitId) {
+      case 'fridge_01':
+        return ('Frozen Strawberries', 'فراولة مجمدة');
+      case 'fridge_02':
+        return ('Frozen Peas & Sweet Corn', 'بازلاء وذرة حلوة مجمدة');
+      case 'fridge_03':
+        return ('Frozen Mango & Guava', 'مانجو وجوافة مجمدة');
+      case 'fridge_04':
+        return ('Frozen Okra & Spinach', 'بامية وسبانخ مجمدة');
+      default:
+        return ('Frozen Produce', 'خضار وفواكه مجمدة');
     }
   }
 
