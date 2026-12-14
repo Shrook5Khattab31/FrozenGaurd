@@ -11,7 +11,7 @@ enum MqttStatus { disconnected, connecting, connected, offline }
 
 abstract class FrozenGuardMqttClient {
   Future<void> connect({
-    required ValueChanged<ColdRoomPrediction> onPrediction,
+    required ValueChanged<FridgePrediction> onPrediction,
     required ValueChanged<MqttStatus> onStatusChanged,
   });
 
@@ -37,7 +37,7 @@ class HiveMqService implements FrozenGuardMqttClient {
 
   @override
   Future<void> connect({
-    required ValueChanged<ColdRoomPrediction> onPrediction,
+    required ValueChanged<FridgePrediction> onPrediction,
     required ValueChanged<MqttStatus> onStatusChanged,
   }) async {
     await disconnect();
@@ -88,7 +88,7 @@ class HiveMqService implements FrozenGuardMqttClient {
               msg.payload.message,
             );
             try {
-              onPrediction(ColdRoomPrediction.fromJsonString(payload));
+              onPrediction(FridgePrediction.fromJsonString(payload));
             } catch (e) {
               debugPrint('Ignored invalid MQTT JSON: $e');
             }

@@ -36,6 +36,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   intl: ^0.20.3
   mqtt_client: 10.14.0
+  flutter_local_notifications: ^20.1.0
 
 dev_dependencies:
   flutter_test:

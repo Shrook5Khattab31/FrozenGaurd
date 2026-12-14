@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'l10n/app_strings.dart';
 import 'screens/home_screen.dart';
+import 'services/local_notification_service.dart';
 import 'services/mqtt_service.dart';
 import 'theme/frozenguard_theme.dart';
 
@@ -15,9 +16,11 @@ class FrozenGuardApp extends StatefulWidget {
   const FrozenGuardApp({
     super.key,
     this.mqttClient,
+    this.localNotifier,
   });
 
   final FrozenGuardMqttClient? mqttClient;
+  final LocalAlertNotifier? localNotifier;
 
   @override
   State<FrozenGuardApp> createState() => _FrozenGuardAppState();
@@ -42,6 +45,7 @@ class _FrozenGuardAppState extends State<FrozenGuardApp> {
         lang: _lang,
         onToggleLanguage: _toggleLanguage,
         mqttClient: widget.mqttClient,
+        localNotifier: widget.localNotifier,
       ),
     );
   }

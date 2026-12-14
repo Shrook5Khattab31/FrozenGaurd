@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart' show NumberFormat;
+import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 
 import '../models/cold_room.dart';
 
@@ -12,12 +12,13 @@ enum AppLang {
       isAr ? TextDirection.rtl : TextDirection.ltr;
 }
 
-/// Simple, friendly English and everyday Egyptian-friendly Arabic translations.
+/// Simple plain English & everyday Egyptian-friendly Arabic strings.
 class AppStrings {
   const AppStrings(this.lang);
 
   final AppLang lang;
   static final NumberFormat _numFmt = NumberFormat('#,##0', 'en_US');
+  static final DateFormat _timeFmt = DateFormat('hh:mm a');
 
   bool get isAr => lang.isAr;
 
@@ -28,66 +29,72 @@ class AppStrings {
   String get demoModeLabel => isAr ? 'تجربة' : 'Demo';
 
   String get demoBarHint => isAr
-      ? 'وضع التجربة — اضغط لتجربة الأعطال على غرفة تبريد 1:'
-      : 'Demo Mode — Tap to simulate Cold Room 1:';
+      ? 'وضع التجربة — اضغط لمحاكاة الحساس والتنبيهات على ثلاجة 01:'
+      : 'Demo Mode — Tap to simulate Fridge 01 & test early alerts:';
 
   String demoChipLabel(DemoPreset preset) {
     switch (preset) {
       case DemoPreset.healthy:
         return isAr ? 'سليمة' : 'Healthy';
       case DemoPreset.coilIcing:
-        return isAr ? 'ثلج على المكثف' : 'Coil Icing';
+        return isAr ? 'ثلج المكثف' : 'Coil Icing';
+      case DemoPreset.motorOverheating:
+        return isAr ? 'سخونة الموتور' : 'Motor Overheating';
       case DemoPreset.gasLeak:
         return isAr ? 'تسريب فريون' : 'Gas Leak';
-      case DemoPreset.motorVibration:
-        return isAr ? 'اهتزاز الموتور' : 'Motor Vibration';
       case DemoPreset.doorOpen:
         return isAr ? 'الباب مفتوح' : 'Door Open';
     }
   }
 
   String get mqttConnecting => isAr
-      ? 'جاري الاتصال بالحساس المباشر...'
-      : 'Connecting to live sensor...';
+      ? 'جاري الاتصال بحساسات التبريد 24/7...'
+      : 'Connecting to 24/7 fridge sensors...';
 
   String get mqttConnected => isAr
-      ? 'متصل بالحساس المباشر (HiveMQ)'
-      : 'Connected to live sensor (HiveMQ)';
+      ? 'متصل مباشر 24/7 (broker.hivemq.com)'
+      : 'Live 24/7 MQTT Connected (broker.hivemq.com)';
 
   String get mqttOffline => isAr
-      ? 'تعذر الاتصال بالإنترنت — جرب وضع التجربة'
-      : 'Cannot reach broker — switch to Demo if offline';
+      ? 'انقطع الاتصال — يمكنك استخدام وضع التجربة'
+      : 'Broker unreachable — use Demo Mode if offline';
 
   String get retry => isAr ? 'إعادة المحاولة' : 'Retry';
 
-  // Home summary cards
+  // Pinned Early Alert Banner on Home
+  String pinnedEarlyAlertText(FridgeUnit fridge) {
+    final p = fridge.prediction;
+    final name = fridgeTitle(fridge);
+    final window = p.timeToAction.isNotEmpty ? p.timeToAction : '2 hours';
+    final risk = formatEgp(p.stockAtRiskEgp);
+    if (isAr) {
+      final arWin = _translateDurationAr(window);
+      return 'تنبيه مبكر: $name — اتصرف خلال $arWin لحماية بضاعة بـ $risk';
+    }
+    return 'Early Alert: $name — Act within $window to prevent $risk loss';
+  }
+
+  // Home KPI cards
+  String get inventoryAtRisk =>
+      isAr ? 'بضاعة معرضة للتلف' : 'Inventory at Risk';
+
   String get monthlyWastedElectricity =>
       isAr ? 'هدر الكهرباء الشهري' : 'Monthly Wasted Electricity';
 
-  String get inventoryAtRisk =>
-      isAr ? 'بضاعة معرضة للخطر' : 'Inventory at Risk';
+  String get fridgesSectionTitle =>
+      isAr ? 'مراقبة الثلاجات (24/7)' : 'Warehouse Fridges (24/7)';
 
-  String get urgentRiskSub =>
-      isAr ? 'خطر عاجل في إحدى الغرف!' : 'Urgent fault puts stock at risk';
+  String sensorTag(String deviceId) =>
+      isAr ? 'حساس #$deviceId' : 'Sensor #$deviceId';
 
-  String get safeStockSub =>
-      isAr ? 'لا يوجد خطر حرج حالياً' : 'No critical stock danger';
-
-  String get perMonthShort => isAr ? '/ شهر' : '/ mo';
-
-  String get coldRoomsSectionTitle =>
-      isAr ? 'غرف التبريد' : 'Cold Rooms';
-
-  String get liveSensorBadge =>
-      isAr ? 'حساس مباشر' : 'Live Sensor';
-
-  String get healthLabel => isAr ? 'الحالة' : 'Health';
+  String get live247Badge => isAr ? 'متصل • 24/7' : 'Live • 24/7';
+  String get offlineBadge => isAr ? 'غير متصل' : 'Offline';
 
   String formatEgp(int amount, {bool perMonth = false}) {
     final formatted = _numFmt.format(amount);
     final unit = isAr ? 'ج.م' : 'EGP';
     if (!perMonth) return '$formatted $unit';
-    return isAr ? '$formatted ج.م / شهر' : '$formatted EGP/mo';
+    return isAr ? '$formatted ج.م/شهر' : '$formatted EGP/mo';
   }
 
   String formatTemp(double tempC) {
@@ -95,122 +102,147 @@ class AppStrings {
     return '$sign${tempC.toStringAsFixed(1)}°C';
   }
 
-  String roomTitle(ColdRoom room) => isAr ? room.titleAr : room.titleEn;
-  String roomGoods(ColdRoom room) => isAr ? room.goodsAr : room.goodsEn;
+  String formatAlertTime(DateTime dt) => _timeFmt.format(dt);
 
-  /// Short, plain-language badge shown on Home Screen cards.
-  String shortStatusBadge(ColdRoomPrediction p) {
-    if (p.isDoorOpenNotice) {
-      return isAr ? 'اقفل الباب' : 'Close Door';
-    }
-    if (!p.hasIssue || p.level == HealthLevel.healthy) {
-      return isAr ? 'شغالة تمام' : 'Healthy';
-    }
+  String fridgeTitle(FridgeUnit f) => isAr ? f.titleAr : f.titleEn;
+  String fridgeGoods(FridgeUnit f) => isAr ? f.goodsAr : f.goodsEn;
+
+  /// Short plain-language badge on Fridge cards.
+  String shortStatusBadge(FridgePrediction p) {
+    if (!p.online) return offlineBadge;
+    if (p.isDoorOpenOnly) return isAr ? 'اقفل الباب' : 'Close Door';
+    if (p.level == HealthLevel.healthy) return isAr ? 'شغالة تمام' : 'Healthy';
 
     final lower = p.faultType.toLowerCase();
+    if (lower.contains('overheat') || lower.contains('burn') || lower.contains('motor')) {
+      return isAr ? 'خطر سخونة الموتور' : 'Overheating Risk';
+    }
     if (lower.contains('coil') || lower.contains('icing')) {
-      return isAr ? 'نظف المكثف' : 'Clean Coils';
+      return isAr ? 'ثلج على المكثف' : 'Coil Icing';
     }
     if (lower.contains('leak') || lower.contains('gas') || lower.contains('refrigerant')) {
       return isAr ? 'تسريب فريون' : 'Gas Leak';
     }
-    if (lower.contains('vibration') || lower.contains('bearing') || lower.contains('motor')) {
-      return isAr ? 'اهتزاز الموتور' : 'Motor Vibration';
-    }
     if (lower.contains('fan')) {
-      return isAr ? 'نظف المروحة' : 'Check Fan';
+      return isAr ? 'ضعف المروحة' : 'Check Fan';
     }
     return p.faultType;
   }
 
-  /// Plain-language status headline on Unit Details banner.
-  String plainIssueTitle(ColdRoomPrediction p) {
-    if (p.isDoorOpenNotice) {
+  /// Plain-language fault headline for banners & notifications.
+  String plainIssueTitle(FridgePrediction p) {
+    if (p.isDoorOpenOnly) {
       return isAr
-          ? 'الباب مفتوح (مفيش عطل في التبريد)'
-          : 'Door Left Open (No Mechanical Fault)';
+          ? 'الباب مفتوح — اقفله للحفاظ على التبريد'
+          : 'Door Left Open — Close Door';
     }
-    if (!p.hasIssue || p.level == HealthLevel.healthy) {
-      return isAr ? 'الثلاجة سليمة وشغالة بكفاءة' : 'Healthy & Running Safely';
+    if (p.level == HealthLevel.healthy) {
+      return isAr ? 'الثلاجة سليمة والبضاعة في أمان' : 'Healthy & Stock Safe';
     }
 
-    final lower = p.faultType.toLowerCase();
+    return faultLabelFromRaw(p.faultType);
+  }
+
+  String faultLabelFromRaw(String rawFault) {
+    final lower = rawFault.toLowerCase();
+    if (lower.contains('door')) {
+      return isAr ? 'الباب مفتوح — اقفل الباب' : 'Door Left Open — Close Door';
+    }
+    if (lower.contains('overheat') || lower.contains('motor') || lower.contains('bearing')) {
+      return isAr ? 'سخونة عالية في موتور الكباس' : 'Compressor Motor Overheating';
+    }
     if (lower.contains('coil') || lower.contains('icing')) {
-      return isAr ? 'تراكم ثلج على مواسير المكثف' : 'Ice Buildup on Condenser Coils';
+      return isAr ? 'تراكم ثلج على مواسير المكثف' : 'Condenser Coil Icing';
     }
     if (lower.contains('leak') || lower.contains('gas') || lower.contains('refrigerant')) {
-      return isAr ? 'تسريب غاز التبريد (فريون)' : 'Cooling Gas (Freon) Leak';
-    }
-    if (lower.contains('vibration') || lower.contains('bearing') || lower.contains('motor')) {
-      return isAr ? 'اهتزاز عالي في موتور الكباس' : 'High Compressor Motor Vibration';
+      return isAr ? 'تسريب غاز الفريون' : 'Cooling Gas (Freon) Leak';
     }
     if (lower.contains('fan')) {
-      return isAr ? 'ضعف في مروحة التوزيع الداخلية' : 'Air Fan Needs Cleaning';
+      return isAr ? 'ضعف مروحة التبريد الداخلية' : 'Internal Fan Airflow Drop';
     }
-    return p.faultType;
+    return rawFault;
   }
 
-  String timeWindowText(ColdRoomPrediction p) {
-    if (!p.hasIssue || p.level == HealthLevel.healthy) {
-      return isAr ? 'آمنة تماماً' : 'All Safe';
-    }
-    if (p.isDoorOpenNotice) {
-      return isAr ? 'اقفل الباب الآن — تنبيهات الأعطال متوقفة مؤقتاً' : 'Close door now — false fault alarms paused';
-    }
-    final raw = p.timeToAction.trim();
-    if (raw.isEmpty) {
-      return p.isCritical
-          ? (isAr ? 'تدخل فوري مطلوب' : 'Fix immediately')
-          : (isAr ? 'تحتاج متابعة قريباً' : 'Fix soon');
-    }
-    if (!isAr) {
-      return 'Fix within $raw';
-    }
-    final translatedWindow = raw
-        .replaceAll('hours', 'ساعة')
+  String _translateDurationAr(String raw) {
+    return raw
+        .replaceAll('hours', 'ساعات')
+        .replaceAll('hrs', 'ساعات')
         .replaceAll('hour', 'ساعة')
-        .replaceAll('days', 'أيام')
-        .replaceAll('day', 'يوم');
-    return 'التصليح خلال $translatedWindow';
+        .replaceAll('Now', 'الآن')
+        .replaceAll('now', 'الآن');
   }
 
-  String plainRecommendedAction(ColdRoomPrediction p) {
-    final lower = p.recommendedAction.toLowerCase();
-    if (!isAr) return p.recommendedAction;
+  String actWindowText(FridgePrediction p) {
+    if (p.level == HealthLevel.healthy && !p.isDoorOpenOnly) {
+      return isAr ? 'مراقبة مستمرة 24/7 • آمنة' : '24/7 Monitored • All Safe';
+    }
+    if (p.isDoorOpenOnly) {
+      return isAr
+          ? 'مفيش عطل ميكانيكي — تنبيهات الحرق متوقفة مؤقتاً'
+          : 'No mechanical fault — burnout alarms suppressed';
+    }
+    final raw = p.timeToAction.trim().isEmpty ? '4 hours' : p.timeToAction.trim();
+    if (isAr) {
+      return 'اتصرف خلال ${_translateDurationAr(raw)}';
+    }
+    return 'Act within $raw';
+  }
 
-    if (!p.hasIssue || p.level == HealthLevel.healthy) {
-      return 'لا تحتاج أي صيانة حالياً';
+  // 2-Part Loss-Prevention Guidance Box
+  String get guidanceSectionTitle =>
+      isAr ? 'خطوات حماية البضاعة والإصلاح' : 'Loss-Prevention Guidance';
+
+  String get step1ProtectStockTitle =>
+      isAr ? 'خطوة 1 — احمِ البضاعة:' : 'Step 1 — Protect Stock:';
+
+  String get step2FixMachineTitle =>
+      isAr ? 'خطوة 2 — صلح الثلاجة:' : 'Step 2 — Fix Machine:';
+
+  String stockGuidanceText(FridgePrediction p) {
+    if (!isAr) return p.stockGuidance;
+    if (p.isDoorOpenOnly) {
+      return 'اقفل باب الثلاجة بإحكام فوراً لمنع دخول الهواء الساخن.';
     }
-    if (p.isDoorOpenNotice || lower.contains('door')) {
-      return 'اقفل باب غرفة التبريد بإحكام';
+    if (p.level == HealthLevel.healthy) {
+      return 'البضاعة محفوظة في درجة حرارة آمنة تماماً.';
     }
-    if (lower.contains('clean condenser coils') || lower.contains('coil')) {
-      return 'افصل الثلج ونظف مواسير المكثف';
+    final lower = p.faultType.toLowerCase();
+    if (lower.contains('overheat') || lower.contains('motor')) {
+      return 'انقل البضاعة الغالية فوراً لثلاجة بديلة (ثلاجة 04) وتجنب فتح الباب.';
     }
-    if (lower.contains('leak') || lower.contains('freon') || lower.contains('recharge')) {
-      return 'اكشف على مكان التسريب واشحن فريون فوراً';
-    }
-    if (lower.contains('bearing') || lower.contains('motor')) {
-      return 'افحص رولمان بلي موتور الكباس وغيره';
+    if (lower.contains('leak') || lower.contains('gas')) {
+      return 'اقفل الأبواب تماماً وجهز لنقل البضاعة الحساسة لغرفة تبريد احتياطية.';
     }
     if (lower.contains('fan')) {
-      return 'نظف ريش مروحة التبريد الداخلية';
+      return 'ابعد كراتين الأدوية عن مدخل الباب لحين تنظيف المروحة.';
     }
-    return p.recommendedAction;
+    return 'حافظ على غلق الباب بإحكام وجهز غرفة تبريد احتياطية.';
   }
 
-  // Unit Details labels
-  String get recommendedStepLabel =>
-      isAr ? 'الخطوة المطلوبة:' : 'What to do:';
+  String maintenanceGuidanceText(FridgePrediction p) {
+    if (!isAr) return p.maintenanceGuidance;
+    if (p.isDoorOpenOnly) {
+      return 'لا يوجد عطل في الموتور — تم إيقاف الإنذارات الكاذبة لحين غلق الباب.';
+    }
+    if (p.level == HealthLevel.healthy) {
+      return 'تعمل بكفاءة عالية — لا تحتاج صيانة حالياً.';
+    }
+    final lower = p.faultType.toLowerCase();
+    if (lower.contains('overheat') || lower.contains('motor')) {
+      return 'افحص مروحة تبريد الكباس ورولمان البلي قبل احتراق الموتور.';
+    }
+    if (lower.contains('leak') || lower.contains('gas')) {
+      return 'اكشف على ماسورة الفريون، الحم التسريب واشحن الغاز فوراً.';
+    }
+    if (lower.contains('fan')) {
+      return 'نظف ريش مروحة المبخر الداخلية لضمان توزيع البرودة.';
+    }
+    return 'أذب الثلج ونظف مواسير المكثف قبل ارتفاع حرارة الكباس.';
+  }
 
-  String get wastedElectricityPill =>
-      isAr ? 'هدر الكهرباء' : 'Wasted Electricity';
-
-  String get stockAtRiskPill =>
-      isAr ? 'قيمة البضاعة المعرضة للخطر' : 'Stock Value at Risk';
-
+  // Sensor tiles
   String get liveReadingsTitle =>
-      isAr ? 'قراءات الغرفة الحالية' : 'Current Room Readings';
+      isAr ? 'قراءات الحساس المباشرة' : 'Live Sensor Readings';
 
   String get tempTileLabel => isAr ? 'درجة الحرارة' : 'Temperature';
   String get powerTileLabel => isAr ? 'سحب الكهرباء' : 'Power Load';
@@ -222,18 +254,61 @@ class AppStrings {
   String get doorOpenValue => isAr ? 'مفتوح' : 'Open';
   String get doorClosedValue => isAr ? 'مغلق' : 'Closed';
 
+  // Bottom Maintenance Button & Receipt
   String get markMaintenanceDoneBtn =>
       isAr ? 'تمت الصيانة' : 'Mark Maintenance Done';
 
   String get alreadyHealthyBtn =>
-      isAr ? 'الغرفة سليمة ✓' : 'Room is Healthy ✓';
+      isAr ? 'الثلاجة سليمة ✓' : 'Fridge is Healthy ✓';
 
   String get maintenanceSavedTitle =>
-      isAr ? 'تم تسجيل الصيانة وتصفير التنبيه!' : 'Maintenance Done — Alert Cleared!';
+      isAr ? 'تمت الصيانة وحماية البضاعة بنجاح!' : 'Maintenance Done — Alert Cleared!';
 
   String get beforeLabel => isAr ? 'قبل الصيانة' : 'Before';
   String get afterLabel => isAr ? 'بعد الصيانة' : 'After';
-  String savedPerMonthBanner(int egp) => isAr
-      ? 'وفرت ${formatEgp(egp, perMonth: true)}'
-      : 'You saved ${formatEgp(egp, perMonth: true)}';
+
+  String protectedStockBanner(int stockEgp, int monthlyEgp) {
+    if (isAr) {
+      if (stockEgp > 0) {
+        return 'تم إنقاذ بضاعة بقيمة ${formatEgp(stockEgp)} وتوفير ${formatEgp(monthlyEgp, perMonth: true)}';
+      }
+      return 'تم توفير ${formatEgp(monthlyEgp, perMonth: true)}';
+    }
+    if (stockEgp > 0) {
+      return 'Protected ${formatEgp(stockEgp)} stock & saved ${formatEgp(monthlyEgp, perMonth: true)}';
+    }
+    return 'Saved ${formatEgp(monthlyEgp, perMonth: true)}';
+  }
+
+  // Early-Alert Popup & Notification Center
+  String get viewBtn => isAr ? 'عرض' : 'View';
+  String get notificationsTitle =>
+      isAr ? 'التنبيهات المبكرة والسجل' : 'Early Alerts & History';
+  String get markAllReadBtn => isAr ? 'تحديد الكل كمقروء' : 'Mark All Read';
+  String get noAlertsYet =>
+      isAr ? 'لا توجد تنبيهات مسجلة حتى الآن.' : 'No alerts recorded yet.';
+
+  String popupTitle(EarlyAlertItem item) {
+    final fName = isAr ? item.fridgeTitleAr : item.fridgeTitleEn;
+    if (item.kind == AlertKind.doorInfo) {
+      return isAr
+          ? '$fName: الباب مفتوح — اقفل الباب'
+          : '$fName Door Left Open — Close Door';
+    }
+    return '$fName (${item.deviceId}) • ${faultLabelFromRaw(item.faultType)}';
+  }
+
+  String popupSubtitle(EarlyAlertItem item) {
+    if (item.kind == AlertKind.doorInfo) {
+      return isAr
+          ? 'تنبيه لطيف — تم منع إنذار العطل الكاذب'
+          : 'Gentle notice — false mechanical alarm suppressed';
+    }
+    final win = item.timeToAction.isEmpty ? '4 hours' : item.timeToAction;
+    final risk = formatEgp(item.stockAtRiskEgp);
+    if (isAr) {
+      return 'اتصرف خلال ${_translateDurationAr(win)} • حماية بضاعة بـ $risk';
+    }
+    return 'Act within $win • Protect $risk stock';
+  }
 }
