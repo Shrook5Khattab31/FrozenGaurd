@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "281298037837",
+    "project_id": "frozenguard-egypt-247",
+    "storage_bucket": "frozenguard-egypt-247.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:281298037837:android:8685a8fff4c5f1178a0004",
+        "android_client_info": {
+          "package_name": "eg.coldguard.cold_guard_egypt"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "281298037837-5muqn6sh2qfonf06l2rqo0sjc4qfkn1e.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "eg.coldguard.cold_guard_egypt",
+            "certificate_hash": "83bb5b65452bcc76d593d155917c2207393f2fa6"
+          }
+        },
+        {
+          "client_id": "281298037837-7tphtcuosibh4o9u230f70gof3njnifq.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCrnXCy1DVS3CkOkhBEszwToNo6yRpIAkw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "281298037837-7tphtcuosibh4o9u230f70gof3njnifq.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/cold_room.dart';
+import '../services/auth_service.dart';
+import '../services/firestore_repository.dart';
 import '../services/local_notification_service.dart';
 import '../services/mqtt_service.dart';
 import '../theme/frozenguard_theme.dart';
@@ -10,14 +14,20 @@ import 'unit_details_screen.dart';
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
+    required this.user,
+    required this.auth,
     required this.lang,
     required this.onToggleLanguage,
+    this.database,
     this.mqttClient,
     this.localNotifier,
   });
 
+  final AppAuthUser user;
+  final AuthGateway auth;
   final AppLang lang;
   final VoidCallback onToggleLanguage;
+  final FrozenGuardDatabaseGateway? database;
   final FrozenGuardMqttClient? mqttClient;
   final LocalAlertNotifier? localNotifier;
 
@@ -28,9 +38,14 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   late final FrozenGuardMqttClient _mqtt;
   late final LocalAlertNotifier _notifier;
+  late final FrozenGuardDatabaseGateway _db;
   late final ValueNotifier<List<FridgeUnit>> _fridgesNotifier;
 
-  final List<EarlyAlertItem> _alertHistory = [];
+  StreamSubscription<List<FridgeUnit>>? _fridgesSub;
+  StreamSubscription<List<EarlyAlertItem>>? _alertsSub;
+
+  final Map<String, MaintenanceResetReceipt> _receiptByUnit = {};
+  List<EarlyAlertItem> _alertHistory = [];
   EarlyAlertItem? _activePopupAlert;
   int _nextNotificationId = 100;
 
@@ -49,12 +64,13 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _mqtt = widget.mqttClient ?? HiveMqService();
     _notifier = widget.localNotifier ?? SystemLocalNotificationService();
+    _db = widget.database ?? FirestoreDatabaseService();
     _notifier.init();
 
     final seeded = buildInitialFridges();
     _fridgesNotifier = ValueNotifier<List<FridgeUnit>>(seeded);
 
-    // Seed initial early alert history for any fridge starting in Warning/Critical
+    // Optimistic local seed while Firestore connects
     final now = DateTime.now();
     for (var i = seeded.length - 1; i >= 0; i--) {
       final f = seeded[i];
@@ -79,11 +95,62 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     }
+
+    _initCloudFirestoreSync();
+  }
+
+  Future<void> _initCloudFirestoreSync() async {
+    final uid = widget.user.uid;
+    try {
+      await _db.upsertUserProfile(widget.user, langCode: widget.lang.name);
+      final initialFromCloud = await _db.ensureAndLoadFridges(uid);
+      if (!_disposed && mounted && initialFromCloud.isNotEmpty) {
+        _updateFridges(_mergeReceipts(initialFromCloud));
+      }
+
+      _fridgesSub = _db.streamFridges(uid).listen((cloudFridges) {
+        if (_disposed || !mounted || cloudFridges.isEmpty) return;
+        _updateFridges(_mergeReceipts(cloudFridges));
+      });
+
+      _alertsSub = _db.streamAlerts(uid).listen((cloudAlerts) {
+        if (_disposed || !mounted) return;
+        setState(() {
+          _alertHistory = cloudAlerts;
+        });
+      });
+    } catch (e) {
+      debugPrint('Firestore sync warning: $e');
+    }
+  }
+
+  List<FridgeUnit> _mergeReceipts(List<FridgeUnit> incoming) {
+    return incoming.map((f) {
+      final receipt = _receiptByUnit[f.unitId];
+      if (receipt != null && !f.prediction.needsMaintenanceReset) {
+        return f.copyWith(lastResetReceipt: receipt);
+      }
+      return f;
+    }).toList();
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.lang != widget.lang) {
+      unawaited(
+        _db
+            .upsertUserProfile(widget.user, langCode: widget.lang.name)
+            .catchError((_) {}),
+      );
+    }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _fridgesSub?.cancel();
+    _alertsSub?.cancel();
     _mqtt.disconnect();
     _fridgesNotifier.dispose();
     super.dispose();
@@ -147,11 +214,20 @@ class _HomeScreenState extends State<HomeScreen> {
   }) {
     final prevFridge = _fridges[index];
     final prevPred = prevFridge.prediction;
+    _receiptByUnit.remove(prevFridge.unitId);
 
-    final updated = List<FridgeUnit>.from(_fridges);
-    updated[index] = prevFridge.copyWith(
+    final nextFridge = prevFridge.copyWith(
       prediction: nextPrediction,
       clearReceipt: true,
+    );
+    final updated = List<FridgeUnit>.from(_fridges);
+    updated[index] = nextFridge;
+
+    // Persist fridge state to Cloud Firestore
+    unawaited(
+      _db.saveFridge(widget.user.uid, nextFridge).catchError((Object e) {
+        debugPrint('Firestore saveFridge warning: $e');
+      }),
     );
 
     final statusChanged =
@@ -172,7 +248,6 @@ class _HomeScreenState extends State<HomeScreen> {
     if (statusChanged) {
       final AlertKind kind;
       if (nextPrediction.isDoorOpenOnly) {
-        // False-Alarm Suppression: gentle door notice instead of critical alarm
         kind = AlertKind.doorInfo;
       } else if (nextPrediction.isCritical) {
         kind = AlertKind.critical;
@@ -194,10 +269,16 @@ class _HomeScreenState extends State<HomeScreen> {
         isRead: false,
       );
 
-      _alertHistory.insert(0, alertItem);
+      _alertHistory = [alertItem, ..._alertHistory];
       _activePopupAlert = alertItem;
 
-      // Fire native mobile OS local notification safely (in-app fallback on Web/Desktop)
+      // Persist alert to Cloud Firestore
+      unawaited(
+        _db.createAlert(widget.user.uid, alertItem).catchError((Object e) {
+          debugPrint('Firestore createAlert warning: $e');
+        }),
+      );
+
       final s = AppStrings(widget.lang);
       _nextNotificationId += 1;
       _notifier.showEarlyAlert(
@@ -222,6 +303,7 @@ class _HomeScreenState extends State<HomeScreen> {
       protectedStockEgp: prev.stockAtRiskEgp,
       savedMonthlyEgp: prev.wastedEgpMonthly,
     );
+    _receiptByUnit[unitId] = receipt;
 
     final healthyReset = FridgePrediction(
       unitId: fridge.unitId,
@@ -244,11 +326,12 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
 
-    final updated = List<FridgeUnit>.from(_fridges);
-    updated[index] = fridge.copyWith(
+    final resetFridge = fridge.copyWith(
       prediction: healthyReset,
       lastResetReceipt: receipt,
     );
+    final updated = List<FridgeUnit>.from(_fridges);
+    updated[index] = resetFridge;
 
     if (unitId == 'fridge_01') {
       _activePreset = DemoPreset.healthy;
@@ -258,22 +341,53 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     _markUnitAlertsRead(unitId);
     _updateFridges(updated);
+
+    // Sync reset fridge state & immutable maintenance log to Cloud Firestore
+    unawaited(
+      _db.saveFridge(widget.user.uid, resetFridge).catchError((Object e) {
+        debugPrint('Firestore saveFridge reset warning: $e');
+      }),
+    );
+    unawaited(
+      _db
+          .createMaintenanceLog(
+            uid: widget.user.uid,
+            fridge: fridge,
+            resolvedFault: prev.faultType,
+            protectedStockEgp: prev.stockAtRiskEgp,
+            savedMonthlyEgp: prev.wastedEgpMonthly,
+          )
+          .catchError((Object e) {
+            debugPrint('Firestore createMaintenanceLog warning: $e');
+          }),
+    );
   }
 
   void _markUnitAlertsRead(String unitId) {
-    for (var i = 0; i < _alertHistory.length; i++) {
-      if (_alertHistory[i].unitId == unitId && !_alertHistory[i].isRead) {
-        _alertHistory[i] = _alertHistory[i].copyWith(isRead: true);
+    final updated = <EarlyAlertItem>[];
+    for (final item in _alertHistory) {
+      if (item.unitId == unitId && !item.isRead) {
+        updated.add(item.copyWith(isRead: true));
+        unawaited(
+          _db.markAlertRead(widget.user.uid, item.id).catchError((_) {}),
+        );
+      } else {
+        updated.add(item);
       }
     }
+    _alertHistory = updated;
   }
 
   void _markAllAlertsRead() {
+    final snapshotToMark = List<EarlyAlertItem>.from(_alertHistory);
     setState(() {
-      for (var i = 0; i < _alertHistory.length; i++) {
-        _alertHistory[i] = _alertHistory[i].copyWith(isRead: true);
-      }
+      _alertHistory = _alertHistory
+          .map((item) => item.copyWith(isRead: true))
+          .toList();
     });
+    unawaited(
+      _db.markAllAlertsRead(widget.user.uid, snapshotToMark).catchError((_) {}),
+    );
   }
 
   void _openFridgeDetails(String unitId) {
@@ -308,6 +422,98 @@ class _HomeScreenState extends State<HomeScreen> {
       return b.prediction.stockAtRiskEgp.compareTo(a.prediction.stockAtRiskEgp);
     });
     return alerting.first;
+  }
+
+  void _showAccountSheet() {
+    final isAr = widget.lang.isAr;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        return Directionality(
+          textDirection: widget.lang.direction,
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 22,
+                        backgroundColor: FrozenGuardTheme.brandSoft,
+                        child: Text(
+                          widget.user.friendlyLabel.characters.first
+                              .toUpperCase(),
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                            color: FrozenGuardTheme.brand,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.user.friendlyLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            if (widget.user.email != null)
+                              Text(
+                                widget.user.email!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: FrozenGuardTheme.subInk,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  OutlinedButton.icon(
+                    key: const Key('confirm_signout_btn'),
+                    onPressed: () async {
+                      Navigator.of(sheetCtx).pop();
+                      await widget.auth.signOut();
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: FrozenGuardTheme.red,
+                      side: const BorderSide(color: Color(0xFFFCA5A5)),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: const Icon(Icons.logout_rounded, size: 19),
+                    label: Text(
+                      isAr ? 'تسجيل الخروج' : 'Sign Out',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   void _openNotificationCenter() {
@@ -505,30 +711,30 @@ class _HomeScreenState extends State<HomeScreen> {
       textDirection: widget.lang.direction,
       child: Scaffold(
         appBar: AppBar(
-          titleSpacing: 12,
+          titleSpacing: 10,
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                padding: const EdgeInsets.all(6),
+                padding: const EdgeInsets.all(5),
                 decoration: BoxDecoration(
                   color: FrozenGuardTheme.brandSoft,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(9),
                 ),
                 child: const Icon(
                   Icons.ac_unit_rounded,
-                  size: 18,
+                  size: 17,
                   color: FrozenGuardTheme.brand,
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 7),
               Flexible(
                 child: Text(
                   s.appTitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 17.5,
+                    fontSize: 16.5,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.3,
                   ),
@@ -544,8 +750,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 key: const Key('lang_toggle_btn'),
                 onPressed: widget.onToggleLanguage,
                 style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(38, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                  minimumSize: const Size(36, 30),
                   side: const BorderSide(color: FrozenGuardTheme.line),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(999),
@@ -554,7 +760,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Text(
                   s.langButtonLabel,
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w800,
                     color: FrozenGuardTheme.ink,
                   ),
@@ -578,13 +784,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Colors.white,
                   ),
                 ),
-                child: const Icon(Icons.notifications_none_rounded, size: 23),
+                child: const Icon(Icons.notifications_none_rounded, size: 22),
               ),
             ),
             // Live MQTT / Demo Mode Switch
             Container(
-              margin: const EdgeInsetsDirectional.only(end: 10),
-              padding: const EdgeInsetsDirectional.only(start: 8, end: 2),
+              padding: const EdgeInsetsDirectional.only(start: 7, end: 1),
               decoration: BoxDecoration(
                 color: _isLiveMqtt
                     ? FrozenGuardTheme.brandSoft
@@ -602,7 +807,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   Text(
                     _isLiveMqtt ? s.liveModeLabel : s.demoModeLabel,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 11,
                       fontWeight: FontWeight.w800,
                       color: _isLiveMqtt
                           ? FrozenGuardTheme.brand
@@ -610,7 +815,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   SizedBox(
-                    height: 28,
+                    height: 26,
                     child: FittedBox(
                       child: Switch(
                         key: const Key('mode_toggle_switch'),
@@ -622,11 +827,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
+            // Account / Sign Out Button
+            IconButton(
+              key: const Key('appbar_account_btn'),
+              onPressed: _showAccountSheet,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.account_circle_outlined, size: 22),
+            ),
           ],
         ),
         body: Column(
           children: [
-            // Automatic In-App Alert Popup/Overlay whenever status transitions
             if (_activePopupAlert != null)
               _InAppEarlyAlertOverlay(
                 alert: _activePopupAlert!,
@@ -634,8 +845,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 onView: () => _openFridgeDetails(_activePopupAlert!.unitId),
                 onDismiss: () => setState(() => _activePopupAlert = null),
               ),
-
-            // Mode Bar: Live MQTT Status vs 5 Demo Chips
             if (_isLiveMqtt)
               _LiveMqttBanner(
                 status: _mqttStatus,
@@ -648,22 +857,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 strings: s,
                 onSelect: _applyDemoPreset,
               ),
-
-            // Pinned Early Alert Banner whenever any fridge is in Warning or Critical state
             if (urgentFridge != null)
               _PinnedEarlyAlertBanner(
                 fridge: urgentFridge,
                 strings: s,
                 onTap: () => _openFridgeDetails(urgentFridge.unitId),
               ),
-
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
                 children: [
-                  // Clean 2-Card Top KPI Summary:
-                  // 1) Inventory at Risk (EGP) — primary card, highlighted red when > 0
-                  // 2) Monthly Wasted Electricity (EGP) — secondary card
                   _TopKpiSummaryRow(
                     totalStockAtRiskEgp: totalStockAtRiskEgp,
                     totalWastedEgp: totalWastedEgp,
@@ -1061,14 +1264,11 @@ class _TopKpiSummaryRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1) Primary Card: Inventory at Risk (EGP) — highlighted in red when > 0
           Expanded(
             child: Container(
               key: const Key('summary_stock_card'),
               decoration: BoxDecoration(
-                color: stockIsAtRisk
-                    ? const Color(0xFFFEE2E2)
-                    : Colors.white,
+                color: stockIsAtRisk ? const Color(0xFFFEE2E2) : Colors.white,
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(
                   color: stockIsAtRisk
@@ -1131,7 +1331,6 @@ class _TopKpiSummaryRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
-          // 2) Secondary Card: Monthly Wasted Electricity (EGP)
           Expanded(
             child: Card(
               key: const Key('summary_waste_card'),
@@ -1216,7 +1415,6 @@ class _FridgeVisualCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Top row: Sensor #FG-01 tag + Live • 24/7 (or Offline) badge
               Row(
                 children: [
                   Expanded(

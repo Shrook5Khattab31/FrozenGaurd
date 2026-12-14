@@ -37,6 +37,10 @@ dependencies:
   intl: ^0.20.3
   mqtt_client: 10.14.0
   flutter_local_notifications: ^20.1.0
+  firebase_core: ^5.1.0
+  firebase_auth: ^7.0.1
+  google_sign_in: ^7.2.0
+  cloud_firestore: ^7.1.0
 
 dev_dependencies:
   flutter_test:

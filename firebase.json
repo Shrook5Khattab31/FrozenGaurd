@@ -1,0 +1,22 @@
+{
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "FrozenGuard",
+        "supportEmail": "shrookabdelmonem55@gmail.com",
+        "authorizedRedirectUris": [
+          "https://frozenguard-egypt-247.firebaseapp.com/__/auth/handler",
+          "http://localhost:4000"
+        ]
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json",
+    "edition": "enterprise",
+    "database": "frozenguard-db",
+    "location": "me-central1"
+  }
+}

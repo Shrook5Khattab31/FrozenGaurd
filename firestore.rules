@@ -1,0 +1,350 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — FrozenGuard (frozenguard-egypt-247)
+// ===============================================================
+//
+// All application data is strictly tenant-isolated per authenticated user
+// under `/users/{userId}` where `request.auth.uid == userId`.
+// Unauthenticated access and unknown collections/paths are denied by default.
+//
+// 1. Collection: /users/{userId}
+//    Document ID: {userId} (must match Firebase Auth UID)
+//    Operations: Owner read, create, update (delete disallowed)
+//    Fields:
+//      - uid: string (required, immutable, 1..128 chars, must equal userId)
+//      - email: string | null (optional, <= 254 chars)
+//      - displayName: string | null (optional, <= 120 chars)
+//      - photoUrl: string | null (optional, <= 1024 chars)
+//      - preferredLang: string | null (optional, in ['en', 'ar'])
+//      - updatedAt: timestamp (required)
+//
+// 2. Collection: /users/{userId}/fridges/{fridgeId}
+//    Document ID: {fridgeId} (must match unitId, e.g. 'fridge_01')
+//    Operations: Owner read, create, update, delete
+//    Fields (all required):
+//      - unitId: string (immutable, 1..64 chars, must equal fridgeId)
+//      - deviceId: string (1..32 chars)
+//      - titleEn: string (<= 100 chars)
+//      - titleAr: string (<= 100 chars)
+//      - goodsEn: string (<= 100 chars)
+//      - goodsAr: string (<= 100 chars)
+//      - nominalTempC: number (int or float)
+//      - nominalAmps: number (int or float)
+//      - isPrimaryLiveUnit: bool
+//      - online: bool
+//      - healthScore: int (0..100)
+//      - severity: string (in ['healthy', 'warning', 'critical', 'info'])
+//      - faultType: string (<= 120 chars)
+//      - confidence: number (int or float)
+//      - stockAtRiskEgp: int (>= 0)
+//      - wastedEgpMonthly: int (>= 0)
+//      - timeToAction: string (<= 60 chars)
+//      - stockGuidance: string (<= 400 chars)
+//      - maintenanceGuidance: string (<= 400 chars)
+//      - telemetry: map (exact keys: ['temp_c', 'compressor_amps', 'vibration_mms', 'door_open'])
+//          - temp_c: number
+//          - compressor_amps: number
+//          - vibration_mms: number
+//          - door_open: bool
+//      - updatedAt: timestamp
+//
+// 3. Collection: /users/{userId}/alerts/{alertId}
+//    Document ID: {alertId}
+//    Operations: Owner read, create, update (isRead toggle only), delete
+//    Fields (all required):
+//      - unitId: string (immutable, 1..64 chars)
+//      - deviceId: string (immutable, 1..32 chars)
+//      - fridgeTitleEn: string (immutable, <= 100 chars)
+//      - fridgeTitleAr: string (immutable, <= 100 chars)
+//      - faultType: string (immutable, <= 120 chars)
+//      - timeToAction: string (immutable, <= 60 chars)
+//      - stockAtRiskEgp: int (immutable, >= 0)
+//      - kind: string (immutable, in ['critical', 'warning', 'doorInfo'])
+//      - isRead: bool (mutable on update)
+//      - createdAt: timestamp (immutable)
+//
+// 4. Collection: /users/{userId}/maintenance_logs/{logId}
+//    Document ID: {logId}
+//    Operations: Owner read, create, delete (immutable: update disallowed)
+//    Fields (all required):
+//      - unitId: string (1..64 chars)
+//      - deviceId: string (1..32 chars)
+//      - fridgeTitleEn: string (<= 100 chars)
+//      - resolvedFault: string (<= 120 chars)
+//      - protectedStockEgp: int (>= 0)
+//      - savedMonthlyEgp: int (>= 0)
+//      - completedAt: timestamp
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Verify the request comes from a signed-in Firebase Auth user.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Verify the authenticated user owns the `/users/{userId}` subtree.
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID matches the authenticated user on create.
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Verify UID field is not modified on update.
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Check that all required fields exist on the incoming document.
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Check that the incoming document contains no extraneous fields.
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Check that the incoming document has the exact set of allowed & required fields.
+    function hasExactFields(data, fields) {
+      return hasRequiredFields(data, fields) && hasOnlyAllowedFields(data, fields);
+    }
+
+    // Verify specified fields were not modified during an update.
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a required string within [minLen, maxLen] character bounds.
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate an optional/nullable string field within [minLen, maxLen] character bounds.
+    function isOptionalNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isBoundedString(data[field], minLen, maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    // 1. User Profile Validator (`/users/{userId}`)
+    function isValidUserProfile(data, userId) {
+      let allowedFields = [
+        'uid',
+        'email',
+        'displayName',
+        'photoUrl',
+        'preferredLang',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, ['uid', 'updatedAt']) &&
+        isBoundedString(data.uid, 1, 128) &&
+        data.uid == userId &&
+        uidUnchanged() &&
+        isOptionalNullableString(data, 'email', 0, 254) &&
+        isOptionalNullableString(data, 'displayName', 0, 120) &&
+        isOptionalNullableString(data, 'photoUrl', 0, 1024) &&
+        (!('preferredLang' in data) ||
+          data.preferredLang == null ||
+          (data.preferredLang is string && data.preferredLang in ['en', 'ar'])) &&
+        data.updatedAt is timestamp;
+    }
+
+    // Nested Telemetry Map Validator for Fridge documents
+    function isValidTelemetry(telemetry) {
+      let telemetryKeys = [
+        'temp_c',
+        'compressor_amps',
+        'vibration_mms',
+        'door_open'
+      ];
+      return telemetry is map &&
+        telemetry.keys().hasAll(telemetryKeys) &&
+        telemetry.keys().hasOnly(telemetryKeys) &&
+        telemetry.temp_c is number &&
+        telemetry.compressor_amps is number &&
+        telemetry.vibration_mms is number &&
+        telemetry.door_open is bool;
+    }
+
+    // 2. Fridge State & Prediction Validator (`/users/{userId}/fridges/{fridgeId}`)
+    function isValidFridge(data, fridgeId) {
+      let fields = [
+        'unitId',
+        'deviceId',
+        'titleEn',
+        'titleAr',
+        'goodsEn',
+        'goodsAr',
+        'nominalTempC',
+        'nominalAmps',
+        'isPrimaryLiveUnit',
+        'online',
+        'healthScore',
+        'severity',
+        'faultType',
+        'confidence',
+        'stockAtRiskEgp',
+        'wastedEgpMonthly',
+        'timeToAction',
+        'stockGuidance',
+        'maintenanceGuidance',
+        'telemetry',
+        'updatedAt'
+      ];
+      return hasExactFields(data, fields) &&
+        isBoundedString(data.unitId, 1, 64) &&
+        data.unitId == fridgeId &&
+        isBoundedString(data.deviceId, 1, 32) &&
+        isBoundedString(data.titleEn, 0, 100) &&
+        isBoundedString(data.titleAr, 0, 100) &&
+        isBoundedString(data.goodsEn, 0, 100) &&
+        isBoundedString(data.goodsAr, 0, 100) &&
+        data.nominalTempC is number &&
+        data.nominalAmps is number &&
+        data.isPrimaryLiveUnit is bool &&
+        data.online is bool &&
+        data.healthScore is int &&
+        data.healthScore >= 0 &&
+        data.healthScore <= 100 &&
+        data.severity is string &&
+        data.severity in ['healthy', 'warning', 'critical', 'info'] &&
+        isBoundedString(data.faultType, 0, 120) &&
+        data.confidence is number &&
+        data.stockAtRiskEgp is int &&
+        data.stockAtRiskEgp >= 0 &&
+        data.wastedEgpMonthly is int &&
+        data.wastedEgpMonthly >= 0 &&
+        isBoundedString(data.timeToAction, 0, 60) &&
+        isBoundedString(data.stockGuidance, 0, 400) &&
+        isBoundedString(data.maintenanceGuidance, 0, 400) &&
+        isValidTelemetry(data.telemetry) &&
+        data.updatedAt is timestamp;
+    }
+
+    // 3. Early-Alert Notification Validator (`/users/{userId}/alerts/{alertId}`)
+    function isValidAlert(data) {
+      let fields = [
+        'unitId',
+        'deviceId',
+        'fridgeTitleEn',
+        'fridgeTitleAr',
+        'faultType',
+        'timeToAction',
+        'stockAtRiskEgp',
+        'kind',
+        'isRead',
+        'createdAt'
+      ];
+      return hasExactFields(data, fields) &&
+        isBoundedString(data.unitId, 1, 64) &&
+        isBoundedString(data.deviceId, 1, 32) &&
+        isBoundedString(data.fridgeTitleEn, 0, 100) &&
+        isBoundedString(data.fridgeTitleAr, 0, 100) &&
+        isBoundedString(data.faultType, 0, 120) &&
+        isBoundedString(data.timeToAction, 0, 60) &&
+        data.stockAtRiskEgp is int &&
+        data.stockAtRiskEgp >= 0 &&
+        data.kind is string &&
+        data.kind in ['critical', 'warning', 'doorInfo'] &&
+        data.isRead is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // Restrict alert updates strictly to toggling `isRead`.
+    function isValidAlertUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']) &&
+        request.resource.data.isRead is bool;
+    }
+
+    // 4. Preventative Maintenance Log Validator (`/users/{userId}/maintenance_logs/{logId}`)
+    function isValidMaintenanceLog(data) {
+      let fields = [
+        'unitId',
+        'deviceId',
+        'fridgeTitleEn',
+        'resolvedFault',
+        'protectedStockEgp',
+        'savedMonthlyEgp',
+        'completedAt'
+      ];
+      return hasExactFields(data, fields) &&
+        isBoundedString(data.unitId, 1, 64) &&
+        isBoundedString(data.deviceId, 1, 32) &&
+        isBoundedString(data.fridgeTitleEn, 0, 100) &&
+        isBoundedString(data.resolvedFault, 0, 120) &&
+        data.protectedStockEgp is int &&
+        data.protectedStockEgp >= 0 &&
+        data.savedMonthlyEgp is int &&
+        data.savedMonthlyEgp >= 0 &&
+        data.completedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Security Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidUserProfile(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+        isValidUserProfile(request.resource.data, userId) &&
+        uidNotModified();
+      allow delete: if false;
+
+      // Per-fridge IoT & predictive diagnostic state
+      match /fridges/{fridgeId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidFridge(request.resource.data, fridgeId);
+        allow update: if isOwner(userId) &&
+          isValidFridge(request.resource.data, fridgeId) &&
+          areImmutableFieldsUnchanged(['unitId']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Early-Alert notification history
+      match /alerts/{alertId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidAlert(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidAlert(request.resource.data) &&
+          isValidAlertUpdate();
+        allow delete: if isOwner(userId);
+      }
+
+      // Completed preventative maintenance logs (append-only / immutable on update)
+      match /maintenance_logs/{logId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidMaintenanceLog(request.resource.data);
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Default deny all other collections and paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

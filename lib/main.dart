@@ -1,24 +1,36 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
+import 'firebase_options.dart';
 import 'l10n/app_strings.dart';
+import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
+import 'services/auth_service.dart';
+import 'services/firestore_repository.dart';
 import 'services/local_notification_service.dart';
 import 'services/mqtt_service.dart';
 import 'theme/frozenguard_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
   runApp(const FrozenGuardApp());
 }
 
-/// Simple StatefulWidget root managing EN/AR language toggle and app theme.
+/// Simple StatefulWidget root managing EN/AR language toggle and Firebase Auth gate.
 class FrozenGuardApp extends StatefulWidget {
   const FrozenGuardApp({
     super.key,
+    this.auth,
+    this.database,
     this.mqttClient,
     this.localNotifier,
   });
 
+  final AuthGateway? auth;
+  final FrozenGuardDatabaseGateway? database;
   final FrozenGuardMqttClient? mqttClient;
   final LocalAlertNotifier? localNotifier;
 
@@ -28,6 +40,13 @@ class FrozenGuardApp extends StatefulWidget {
 
 class _FrozenGuardAppState extends State<FrozenGuardApp> {
   AppLang _lang = AppLang.en;
+  late final AuthGateway _auth;
+
+  @override
+  void initState() {
+    super.initState();
+    _auth = widget.auth ?? FirebaseAuthService();
+  }
 
   void _toggleLanguage() {
     setState(() {
@@ -41,11 +60,30 @@ class _FrozenGuardAppState extends State<FrozenGuardApp> {
       title: 'FrozenGuard',
       debugShowCheckedModeBanner: false,
       theme: FrozenGuardTheme.light(),
-      home: HomeScreen(
-        lang: _lang,
-        onToggleLanguage: _toggleLanguage,
-        mqttClient: widget.mqttClient,
-        localNotifier: widget.localNotifier,
+      home: StreamBuilder<AppAuthUser?>(
+        stream: _auth.authStateChanges,
+        initialData: _auth.currentUser,
+        builder: (context, snapshot) {
+          final user = snapshot.data;
+          if (user == null) {
+            return AuthScreen(
+              auth: _auth,
+              lang: _lang,
+              onToggleLanguage: _toggleLanguage,
+            );
+          }
+
+          return HomeScreen(
+            key: ValueKey<String>(user.uid),
+            user: user,
+            auth: _auth,
+            database: widget.database,
+            lang: _lang,
+            onToggleLanguage: _toggleLanguage,
+            mqttClient: widget.mqttClient,
+            localNotifier: widget.localNotifier,
+          );
+        },
       ),
     );
   }
