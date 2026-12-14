@@ -37,6 +37,14 @@ abstract class ClampStoreGateway {
     String unitId,
     List<ClampSample> samples,
   );
+  Future<void> syncReadingWindow(
+    String uid,
+    String unitId,
+    List<ClampSample> samples,
+  );
+  Future<ClampBaseline?> loadBaseline(String uid, String unitId);
+  Future<void> saveBaseline(String uid, String unitId, ClampBaseline baseline);
+  Future<void> clearBaseline(String uid, String unitId);
   Future<void> saveUnit(String uid, MonitoredStoreUnit unit);
   Future<void> saveDetection(String uid, RuleDetection detection);
   Future<void> saveIntervention(String uid, InterventionEntry entry);
@@ -64,7 +72,35 @@ class OfflineFirstClampStore implements ClampStoreGateway {
 
   final FirebaseFirestore? _firestore;
   final bool enableCloudSync;
-  static const int maxBufferedSamplesPerUnit = 900;
+  static const int maxBufferedSamplesPerUnit = 5000;
+  static const int localSchemaVersion = 2;
+
+  /// Keeps the last 3 h at full resolution and one sample per 2 minutes before
+  /// that, for 5 days. A plain "last N samples" buffer covers only hours of a
+  /// 10 s stream, so a multi-day baseline could never be learned from it.
+  static List<ClampSample> compactSamples(List<ClampSample> samples) {
+    if (samples.isEmpty) return const [];
+    final sorted = List<ClampSample>.of(samples)
+      ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
+    final newest = sorted.last.timestampMs;
+    final fullFrom = newest - const Duration(hours: 3).inMilliseconds;
+    final keepFrom = newest - const Duration(days: 5).inMilliseconds;
+    final bucketMs = const Duration(minutes: 2).inMilliseconds;
+    final out = <ClampSample>[];
+    int? lastBucket;
+    for (final s in sorted) {
+      if (s.timestampMs < keepFrom) continue;
+      if (s.timestampMs < fullFrom) {
+        final bucket = s.timestampMs ~/ bucketMs;
+        if (bucket == lastBucket) continue;
+        lastBucket = bucket;
+      }
+      out.add(s);
+    }
+    return out.length > maxBufferedSamplesPerUnit
+        ? out.sublist(out.length - maxBufferedSamplesPerUnit)
+        : out;
+  }
 
   String _unitsKey(String uid) => 'fg_clamp_units_$uid';
   String _detectionsKey(String uid) => 'fg_clamp_detections_$uid';
@@ -72,6 +108,36 @@ class OfflineFirstClampStore implements ClampStoreGateway {
   String _settingsKey(String uid) => 'fg_clamp_settings_$uid';
   String _samplesKey(String uid, String unitId) =>
       'fg_clamp_samples_${uid}_$unitId';
+  String _baselineKey(String uid, String unitId) =>
+      'fg_clamp_baseline_${uid}_$unitId';
+  String _schemaKey(String uid) => 'fg_clamp_schema_$uid';
+
+  /// v1 -> v2: baselines move out of the cached feature snapshot into their
+  /// own key, so they survive a restart with a short sample buffer.
+  Future<void> _migrate(SharedPreferences prefs, String uid) async {
+    if ((prefs.getInt(_schemaKey(uid)) ?? 1) >= localSchemaVersion) return;
+    for (final unit in _decodeLocalUnits(prefs.getString(_unitsKey(uid)))) {
+      final features = unit.features;
+      if (features != null &&
+          features.observedSpanDays >= unit.config.minBaselineDays) {
+        await prefs.setString(
+          _baselineKey(uid, unit.config.unitId),
+          jsonEncode(features.baseline.toJson()),
+        );
+      }
+    }
+    await prefs.setInt(_schemaKey(uid), localSchemaVersion);
+  }
+
+  DocumentReference<Map<String, dynamic>> _baselineRef(
+    String uid,
+    String unitId,
+  ) =>
+      _userRef(uid)
+          .collection('clamp_units')
+          .doc(unitId)
+          .collection('baselines')
+          .doc('current');
 
   DocumentReference<Map<String, dynamic>> _userRef(String uid) =>
       _firestore!.collection('users').doc(uid);
@@ -79,6 +145,7 @@ class OfflineFirstClampStore implements ClampStoreGateway {
   @override
   Future<ClampPersistedSnapshot> loadInitial(String uid) async {
     final prefs = await SharedPreferences.getInstance();
+    await _migrate(prefs, uid);
 
     var localUnits = _decodeLocalUnits(prefs.getString(_unitsKey(uid)));
     var localDetections =
@@ -106,7 +173,7 @@ class OfflineFirstClampStore implements ClampStoreGateway {
             .get()
             .timeout(const Duration(seconds: 5));
         if (detSnap.docs.isNotEmpty) {
-          localDetections = detSnap.docs
+          final cloud = detSnap.docs
               .map((d) {
                 final payload = d.data()['payloadJson'] as String?;
                 if (payload != null) {
@@ -118,6 +185,15 @@ class OfflineFirstClampStore implements ClampStoreGateway {
               })
               .whereType<RuleDetection>()
               .toList();
+          // Newest write wins, so an unsynced local dismiss is not lost.
+          final byId = {for (final d in localDetections) d.detectionId: d};
+          for (final d in cloud) {
+            final local = byId[d.detectionId];
+            if (local == null || d.updatedAtMs >= local.updatedAtMs) {
+              byId[d.detectionId] = d;
+            }
+          }
+          localDetections = byId.values.toList();
         }
 
         final intSnap = await _userRef(uid)
@@ -217,13 +293,116 @@ class OfflineFirstClampStore implements ClampStoreGateway {
     List<ClampSample> samples,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final trimmed = samples.length > maxBufferedSamplesPerUnit
-        ? samples.sublist(samples.length - maxBufferedSamplesPerUnit)
-        : samples;
+    final trimmed = compactSamples(samples);
     await prefs.setString(
       _samplesKey(uid, unitId),
       jsonEncode(trimmed.map((s) => s.toJson()).toList(growable: false)),
     );
+  }
+
+  @override
+  Future<void> syncReadingWindow(
+    String uid,
+    String unitId,
+    List<ClampSample> samples,
+  ) async {
+    if (!enableCloudSync || _firestore == null || samples.isEmpty) return;
+    const hourMs = 3600000;
+    final hour =
+        samples.map((s) => s.timestampMs).reduce((a, b) => a > b ? a : b) ~/
+            hourMs;
+    // The previous hour is re-sent so its last minutes are not lost.
+    for (final h in [hour - 1, hour]) {
+      var window = samples.where((s) => s.timestampMs ~/ hourMs == h).toList()
+        ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
+      if (window.isEmpty) continue;
+      if (window.length > 400) window = window.sublist(window.length - 400);
+      unawaited(
+        _userRef(uid)
+            .collection('clamp_units')
+            .doc(unitId)
+            .collection('readings')
+            .doc('h$h')
+            .set({
+              'unitId': unitId,
+              'startMs': h * hourMs,
+              'endMs': window.last.timestampMs,
+              'sampleCount': window.length,
+              'samplesJson':
+                  jsonEncode(window.map((s) => s.toJson()).toList()),
+              'updatedAt': FieldValue.serverTimestamp(),
+            })
+            .catchError((Object e) {
+              debugPrint('Offline queue: readings sync deferred ($e)');
+            }),
+      );
+    }
+  }
+
+  @override
+  Future<ClampBaseline?> loadBaseline(String uid, String unitId) async {
+    final prefs = await SharedPreferences.getInstance();
+    var raw = prefs.getString(_baselineKey(uid, unitId));
+    if (raw == null && enableCloudSync && _firestore != null) {
+      try {
+        final doc = await _baselineRef(uid, unitId)
+            .get()
+            .timeout(const Duration(seconds: 5));
+        raw = doc.data()?['baselineJson'] as String?;
+        if (raw != null) {
+          await prefs.setString(_baselineKey(uid, unitId), raw);
+        }
+      } catch (e) {
+        debugPrint('Baseline not available offline: $e');
+      }
+    }
+    if (raw == null) return null;
+    try {
+      return ClampBaseline.fromJson(
+        Map<String, dynamic>.from(jsonDecode(raw) as Map),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> saveBaseline(
+    String uid,
+    String unitId,
+    ClampBaseline baseline,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(baseline.toJson());
+    await prefs.setString(_baselineKey(uid, unitId), encoded);
+    if (enableCloudSync && _firestore != null) {
+      unawaited(
+        _baselineRef(uid, unitId)
+            .set({
+              'unitId': unitId,
+              'baselineJson': encoded,
+              'learnedDays': baseline.learnedDays,
+              'updatedAt': FieldValue.serverTimestamp(),
+            })
+            .catchError((Object e) {
+              debugPrint('Offline queue: baseline sync deferred ($e)');
+            }),
+      );
+    }
+  }
+
+  @override
+  Future<void> clearBaseline(String uid, String unitId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_baselineKey(uid, unitId));
+    await prefs.remove(_samplesKey(uid, unitId));
+    if (enableCloudSync && _firestore != null) {
+      unawaited(
+        _baselineRef(uid, unitId).delete().catchError((Object e) {
+          debugPrint('Offline queue: baseline delete deferred ($e)');
+        }),
+      );
+    }
   }
 
   @override
@@ -286,6 +465,7 @@ class OfflineFirstClampStore implements ClampStoreGateway {
               'status': detection.status.name,
               'payloadJson': jsonEncode(detection.toLocalJson()),
               'mutedUntilMs': detection.mutedUntilMs,
+              'dismissReason': detection.dismissReason,
               'updatedAt': FieldValue.serverTimestamp(),
             })
             .catchError((Object e) {
@@ -302,6 +482,7 @@ class OfflineFirstClampStore implements ClampStoreGateway {
         _decodeLocalInterventions(prefs.getString(_interventionsKey(uid)));
     current.insert(0, entry);
     await _writeLocalInterventions(prefs, uid, current);
+    if (entry.resetBaseline) await clearBaseline(uid, entry.unitId);
 
     if (enableCloudSync && _firestore != null) {
       unawaited(

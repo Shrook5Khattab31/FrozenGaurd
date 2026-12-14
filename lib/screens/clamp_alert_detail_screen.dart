@@ -327,6 +327,7 @@ class ClampAlertDetailScreen extends StatelessWidget {
                       key: const Key('dismiss_reason_input'),
                       controller: reasonCtrl,
                       maxLines: 2,
+                      maxLength: 500,
                       decoration: InputDecoration(
                         hintText: s.dismissReasonHint,
                         errorText: errorMsg,

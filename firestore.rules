@@ -96,7 +96,9 @@ rules_version = '2';
 //      - severity: string (required, in ['info', 'warning', 'urgent'])
 //      - status: string (required, in ['open', 'acknowledged', 'dismissed'])
 //      - payloadJson: string (required, 1..8192 chars)
-//      - mutedUntilMs: int | null (optional, >= 0)
+//      - mutedUntilMs: int | null (optional, >= 0; required when dismissed,
+//        at most 8 days ahead: 7-day mute plus 1 day of device clock skew)
+//      - dismissReason: string | null (optional; required, 1..500, when dismissed)
 //      - updatedAt: timestamp (required)
 //
 // 7. Collection: /users/{userId}/interventions/{interventionId}
@@ -122,6 +124,26 @@ rules_version = '2';
 //      - fcmToken: string | null (optional, 0..1024 chars)
 //      - onboardingCompleted: bool (required)
 //      - updatedAt: timestamp (required)
+//
+// 9. Collection: /users/{userId}/clamp_units/{unitId}/readings/{windowId}
+//    Document ID: {windowId} (one document per unit per clock hour, 'h<epochHour>')
+//    Operations: Owner read, create, update, delete
+//    Fields (all required):
+//      - unitId: string (immutable, must equal {unitId})
+//      - startMs: int (immutable, >= 0)
+//      - endMs: int (>= startMs)
+//      - sampleCount: int (1..400)
+//      - samplesJson: string (2..131072 chars)
+//      - updatedAt: timestamp
+//
+// 10. Collection: /users/{userId}/clamp_units/{unitId}/baselines/{baselineId}
+//    Document ID: {baselineId} (only 'current')
+//    Operations: Owner read, create, update, delete
+//    Fields (all required):
+//      - unitId: string (must equal {unitId})
+//      - baselineJson: string (2..4096 chars)
+//      - learnedDays: number (>= 0)
+//      - updatedAt: timestamp
 //
 // ===============================================================
 
@@ -380,6 +402,7 @@ service cloud.firestore {
         'status',
         'payloadJson',
         'mutedUntilMs',
+        'dismissReason',
         'updatedAt'
       ];
       let requiredFields = [
@@ -406,6 +429,49 @@ service cloud.firestore {
         (!('mutedUntilMs' in data) ||
           data.mutedUntilMs == null ||
           (data.mutedUntilMs is int && data.mutedUntilMs >= 0)) &&
+        isOptionalNullableString(data, 'dismissReason', 0, 500) &&
+        isValidDismissal(data) &&
+        data.updatedAt is timestamp;
+    }
+
+    // A dismissed detection needs a reason and a bounded mute window.
+    function isValidDismissal(data) {
+      return data.status != 'dismissed' || (
+        ('dismissReason' in data) &&
+        data.dismissReason is string &&
+        data.dismissReason.size() > 0 &&
+        ('mutedUntilMs' in data) &&
+        data.mutedUntilMs is int &&
+        data.mutedUntilMs <= request.time.toMillis() + 691200000
+      );
+    }
+
+    // 9. Hourly window of raw clamp readings
+    function isValidReadingWindow(data, unitId) {
+      let fields = [
+        'unitId', 'startMs', 'endMs', 'sampleCount', 'samplesJson', 'updatedAt'
+      ];
+      return hasExactFields(data, fields) &&
+        data.unitId == unitId &&
+        data.startMs is int &&
+        data.startMs >= 0 &&
+        data.endMs is int &&
+        data.endMs >= data.startMs &&
+        data.sampleCount is int &&
+        data.sampleCount >= 1 &&
+        data.sampleCount <= 400 &&
+        isBoundedString(data.samplesJson, 2, 131072) &&
+        data.updatedAt is timestamp;
+    }
+
+    // 10. Learned baseline of a unit
+    function isValidBaseline(data, unitId) {
+      let fields = ['unitId', 'baselineJson', 'learnedDays', 'updatedAt'];
+      return hasExactFields(data, fields) &&
+        data.unitId == unitId &&
+        isBoundedString(data.baselineJson, 2, 4096) &&
+        data.learnedDays is number &&
+        data.learnedDays >= 0 &&
         data.updatedAt is timestamp;
     }
 
@@ -518,6 +584,26 @@ service cloud.firestore {
           isValidClampUnit(request.resource.data, unitId) &&
           areImmutableFieldsUnchanged(['unitId']);
         allow delete: if isOwner(userId);
+
+        // Raw readings, batched per clock hour
+        match /readings/{windowId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) &&
+            isValidReadingWindow(request.resource.data, unitId);
+          allow update: if isOwner(userId) &&
+            isValidReadingWindow(request.resource.data, unitId) &&
+            areImmutableFieldsUnchanged(['unitId', 'startMs']);
+          allow delete: if isOwner(userId);
+        }
+
+        // Learned baseline (single document)
+        match /baselines/{baselineId} {
+          allow read: if isOwner(userId);
+          allow create, update: if isOwner(userId) &&
+            baselineId == 'current' &&
+            isValidBaseline(request.resource.data, unitId);
+          allow delete: if isOwner(userId);
+        }
       }
 
       // Rule detections (R1..R9) per monitored cold-store unit
